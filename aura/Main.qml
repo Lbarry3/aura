@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import QtCore
 import QtQuick.Effects
 
 ApplicationWindow {
@@ -9,64 +8,38 @@ ApplicationWindow {
 
     visible: true
 
-    width: 1280
-    height: 800
+    width: 1120
+    height: 720
 
-    minimumWidth: 950
-    minimumHeight: 620
+    minimumWidth: 900
+    minimumHeight: 600
 
     title: "Aura"
-
     color: "#07080c"
 
-
-    // ========================================================
-    // SETTINGS
-    // ========================================================
-
     property color accent: "#a875ff"
-    property color accent2: "#59d9ff"
+    property color accent2: "#55dfff"
 
-    property real backgroundDim: 0.42
-    property real backgroundBlur: 0.85
-    property real backgroundOpacity: 0.50
+    property real backgroundOpacity: 0.38
+    property real backgroundBlur: 0.72
+    property real backgroundDim: 0.48
     property real backgroundZoom: 1.08
 
-    property real glowStrength: 0.10
+    property real glowStrength: 0.16
     property real glowSize: 1.0
-    property real glowSpeed: 1.0
+    property real vignette: 0.55
 
-    property real vignetteStrength: 0.58
+    property real visualizerHeight: 1.0
+    property real visualizerOpacity: 1.0
 
-    property real visualizerHeight: 0.85
-    property real visualizerOpacity: 0.92
-
-    property real lyricSize: 22
-    property real lyricActiveSize: 29
-    property real lyricOpacity: 0.45
-    property real lyricSpacing: 16
+    property real lyricSize: 20
+    property real lyricActiveSize: 28
+    property real lyricOpacity: 0.35
+    property real lyricSpacing: 13
 
     property bool showVisualizer: true
     property bool showLyrics: true
     property bool animatedBackground: true
-
-    property real progress: {
-        if (player.length <= 0)
-            return 0
-
-        return Math.max(
-            0,
-            Math.min(
-                1,
-                player.position / player.length
-            )
-        )
-    }
-
-
-    // ========================================================
-    // TRACK STATE
-    // ========================================================
 
     property string albumArt: ""
     property string lastTrack: ""
@@ -77,10 +50,29 @@ ApplicationWindow {
     property bool lyricsLoading: false
     property int currentLyric: -1
 
+    property bool draggingProgress: false
+    property real displayedProgress: 0
 
-    // ========================================================
-    // TRACK UPDATES
-    // ========================================================
+    property real audioPulse:
+        viz.energy
+
+    Timer {
+        id: animationTimer
+
+        interval: 16
+        repeat: true
+        running: root.visible
+
+        onTriggered: {
+            if (
+                root.animatedBackground
+            ) {
+                backgroundPulse += 0.025
+            }
+        }
+    }
+
+    property real backgroundPulse: 0
 
     Connections {
         target: player
@@ -94,12 +86,10 @@ ApplicationWindow {
                 return
             }
 
-
             var id =
                 player.title +
                 "|" +
                 player.artist
-
 
             if (
                 id !== root.lastTrack
@@ -108,38 +98,51 @@ ApplicationWindow {
                 root.lastTrack = id
 
                 root.loadAlbumArt()
-
                 root.loadLyrics()
+            }
+
+            if (
+                !root.draggingProgress
+            ) {
+
+                root.displayedProgress =
+                    player.position
             }
         }
     }
 
+    Timer {
+        interval: 40
+        repeat: true
+        running: root.visible
 
-    // ========================================================
-    // ALBUM ART
-    // ========================================================
+        onTriggered: {
+
+            if (
+                !root.draggingProgress
+            ) {
+
+                root.displayedProgress =
+                    player.position
+            }
+        }
+    }
 
     function loadAlbumArt()
     {
         var xhr =
             new XMLHttpRequest()
 
-
-        var query =
+        xhr.open(
+            "GET",
+            "https://itunes.apple.com/search?term=" +
             encodeURIComponent(
                 player.title +
                 " " +
                 player.artist
-            )
-
-
-        xhr.open(
-            "GET",
-            "https://itunes.apple.com/search?term=" +
-            query +
+            ) +
             "&entity=song&limit=1"
         )
-
 
         xhr.onreadystatechange =
             function() {
@@ -151,10 +154,11 @@ ApplicationWindow {
                     return
                 }
 
-
-                if (xhr.status !== 200)
+                if (
+                    xhr.status !== 200
+                ) {
                     return
-
+                }
 
                 try {
 
@@ -163,16 +167,14 @@ ApplicationWindow {
                             xhr.responseText
                         )
 
-
                     if (
                         data.results &&
-                        data.results.length
+                        data.results.length > 0
                     ) {
 
                         var art =
                             data.results[0]
                                 .artworkUrl100
-
 
                         if (art) {
 
@@ -185,40 +187,32 @@ ApplicationWindow {
                     }
 
                 }
-                catch (e) {
-                }
+                catch (e) {}
             }
-
 
         xhr.send()
     }
 
-
-    // ========================================================
-    // LYRICS
-    // ========================================================
-
     function loadLyrics()
     {
         root.lyricsLoading = true
-
         root.lyricLines = []
-
         root.plainLyrics = ""
-
 
         var xhr =
             new XMLHttpRequest()
 
-
         xhr.open(
             "GET",
             "https://lrclib.net/api/get?artist_name=" +
-            encodeURIComponent(player.artist) +
+            encodeURIComponent(
+                player.artist
+            ) +
             "&track_name=" +
-            encodeURIComponent(player.title)
+            encodeURIComponent(
+                player.title
+            )
         )
-
 
         xhr.onreadystatechange =
             function() {
@@ -230,13 +224,13 @@ ApplicationWindow {
                     return
                 }
 
-
                 root.lyricsLoading = false
 
-
-                if (xhr.status !== 200)
+                if (
+                    xhr.status !== 200
+                ) {
                     return
-
+                }
 
                 try {
 
@@ -244,7 +238,6 @@ ApplicationWindow {
                         JSON.parse(
                             xhr.responseText
                         )
-
 
                     if (
                         data.syncedLyrics
@@ -264,23 +257,18 @@ ApplicationWindow {
                     }
 
                 }
-                catch (e) {
-                }
+                catch (e) {}
             }
-
 
         xhr.send()
     }
-
 
     function parseLyrics(text)
     {
         var lines =
             text.split("\n")
 
-
         var result = []
-
 
         for (
             var i = 0;
@@ -293,42 +281,41 @@ ApplicationWindow {
                     /^\[(\d+):(\d+)(?:\.(\d+))?\](.*)$/
                 )
 
-
             if (!match)
                 continue
-
 
             var minutes =
                 parseInt(match[1])
 
-
             var seconds =
                 parseInt(match[2])
-
 
             var fraction =
                 match[3]
                 ? parseInt(match[3])
                 : 0
 
-
             var time =
                 minutes * 60000 +
                 seconds * 1000
 
-
             if (match[3]) {
 
-                if (match[3].length === 1)
-                    time += fraction * 100
+                if (
+                    match[3].length === 1
+                )
+                    time +=
+                        fraction * 100
 
-                else if (match[3].length === 2)
-                    time += fraction * 10
+                else if (
+                    match[3].length === 2
+                )
+                    time +=
+                        fraction * 10
 
                 else
                     time += fraction
             }
-
 
             result.push({
                 time: time,
@@ -336,28 +323,12 @@ ApplicationWindow {
             })
         }
 
-
-        root.lyricLines =
-            result
+        root.lyricLines = result
     }
 
-
-    // ========================================================
-    // FIND CURRENT LYRIC
-    // ========================================================
-
-    function updateCurrentLyric()
+    function updateLyrics()
     {
-        if (
-            root.lyricLines.length === 0
-        ) {
-            root.currentLyric = -1
-            return
-        }
-
-
         var current = -1
-
 
         for (
             var i = 0;
@@ -376,10 +347,7 @@ ApplicationWindow {
             }
         }
 
-
-        root.currentLyric =
-            current
-
+        root.currentLyric = current
 
         if (
             current >= 0 &&
@@ -393,17 +361,13 @@ ApplicationWindow {
         }
     }
 
-
     Timer {
-
         interval: 80
-
+        repeat: true
         running: root.visible
 
-        repeat: true
-
         onTriggered:
-            root.updateCurrentLyric()
+            root.updateLyrics()
     }
 
 
@@ -412,7 +376,6 @@ ApplicationWindow {
     // ========================================================
 
     Image {
-
         id: background
 
         anchors.fill: parent
@@ -430,34 +393,22 @@ ApplicationWindow {
             ? root.backgroundOpacity
             : 0
 
-
         scale:
-            root.animatedBackground
-            ? root.backgroundZoom +
-              (
-                  player.playing
-                  ? viz.bars.length > 0
-                    ? viz.bars[4] * 0.035
-                    : 0
-                  : 0
-              )
-            : root.backgroundZoom
-
-
-        Behavior on opacity {
-            NumberAnimation {
-                duration: 800
-                easing.type: Easing.OutCubic
-            }
-        }
+            root.backgroundZoom +
+            (
+                root.animatedBackground
+                ? root.audioPulse * 0.10 +
+                  Math.sin(
+                      root.backgroundPulse
+                  ) * 0.012
+                : 0
+            )
     }
 
-
     MultiEffect {
-
         source: background
 
-        anchors.fill: background
+        anchors.fill: parent
 
         blurEnabled: true
 
@@ -466,29 +417,29 @@ ApplicationWindow {
 
         blurMax: 64
 
-        saturation: 0.15
+        brightness: -0.28
 
-        brightness: -0.32
-
-        contrast: 0.02
+        saturation: 0.18
     }
 
+    Rectangle {
+        anchors.fill: parent
 
-    // ========================================================
-    // COLOURED AMBIENT GLOW
-    // ========================================================
+        color: "#05060a"
+
+        opacity:
+            root.backgroundDim
+    }
 
     Rectangle {
-
-        id: ambientGlow
+        id: glow
 
         width:
             parent.width *
-            0.9 *
+            0.75 *
             root.glowSize
 
-        height:
-            width
+        height: width
 
         radius:
             width / 2
@@ -499,182 +450,130 @@ ApplicationWindow {
             root.accent
 
         opacity:
-            root.glowStrength *
-            (
-                player.playing
-                ? 1.0 +
-                  (
-                      viz.bars.length > 0
-                      ? viz.bars[3] * 0.8
-                      : 0
-                  )
-                : 0.65
-            )
-
+            root.glowStrength +
+            root.audioPulse *
+            0.25
 
         scale:
-            root.animatedBackground
-            ? 1.0 +
-              Math.sin(
-                  Date.now() / 1000 *
-                  root.glowSpeed
-              ) * 0.025
-            : 1.0
+            0.85 +
+            root.audioPulse *
+            0.65
+
+        Behavior on scale {
+            NumberAnimation {
+                duration: 80
+                easing.type:
+                    Easing.OutQuad
+            }
+        }
     }
 
-
     Rectangle {
-
-        anchors.fill: parent
-
-        color: "#07080d"
-
-        opacity:
-            root.backgroundDim
-    }
-
-
-    // ========================================================
-    // VIGNETTE
-    // ========================================================
-
-    Rectangle {
-
         anchors.fill: parent
 
         gradient: Gradient {
 
             GradientStop {
                 position: 0
-                color: Qt.rgba(
-                    0,
-                    0,
-                    0,
-                    root.vignetteStrength
-                )
+                color: "#000000aa"
             }
 
             GradientStop {
                 position: 0.45
-                color: "transparent"
+                color: "#00000022"
             }
 
             GradientStop {
                 position: 1
-                color: Qt.rgba(
-                    0,
-                    0,
-                    0,
-                    root.vignetteStrength
-                )
+                color: "#000000dd"
             }
         }
     }
 
 
     // ========================================================
-    // CONTENT
+    // MAIN UI
     // ========================================================
 
     ColumnLayout {
-
         anchors.fill: parent
+        anchors.margins: 24
 
-        anchors.margins: 30
-
-        spacing: 20
+        spacing: 16
 
 
-        // ====================================================
         // HEADER
-        // ====================================================
 
         RowLayout {
-
             Layout.fillWidth: true
 
-            height: 42
-
+            height: 38
 
             Label {
-
                 text: "AURA"
 
                 color: "white"
 
-                font.pixelSize: 21
-
+                font.pixelSize: 20
                 font.bold: true
 
                 font.letterSpacing: 4
             }
 
-
             Rectangle {
-
-                width: 8
-
-                height: 8
+                width: 7
+                height: 7
 
                 radius: 4
 
                 color:
                     player.connected
                     ? "#65ffa1"
-                    : "#777985"
+                    : "#666976"
 
-                Layout.leftMargin: 12
+                Layout.leftMargin: 10
             }
 
-
             Label {
-
                 text:
                     player.connected
-                    ? "SPOTIFY CONNECTED"
+                    ? "CONNECTED"
                     : "WAITING FOR SPOTIFY"
 
                 color:
                     player.connected
-                    ? "#b8ffd4"
-                    : "#858794"
+                    ? "#9dffc5"
+                    : "#858895"
 
                 font.pixelSize: 10
-
                 font.bold: true
 
-                font.letterSpacing: 1.3
+                font.letterSpacing: 1
             }
-
 
             Item {
                 Layout.fillWidth: true
             }
 
-
-            // Settings button
-
-            Button {
-
+            ToolButton {
                 id: settingsButton
 
-                width: 42
-
-                height: 42
+                width: 40
+                height: 40
 
                 text: "⚙"
 
-                hoverEnabled: true
-
+                onClicked:
+                    settingsPopup.open()
 
                 contentItem: Text {
-
-                    text: parent.text
+                    text:
+                        parent.text
 
                     color:
                         parent.hovered
                         ? "white"
-                        : "#a9abb7"
+                        : "#aeb0bd"
 
                     font.pixelSize: 19
 
@@ -685,211 +584,163 @@ ApplicationWindow {
                         Text.AlignVCenter
                 }
 
-
                 background:
                     Rectangle {
 
-                    radius: 13
+                    radius: 12
 
                     color:
-                        parent.hovered
+                        parent.pressed
+                        ? "#ffffff1c"
+                        : parent.hovered
                         ? "#ffffff12"
                         : "#ffffff08"
 
                     border.width: 1
 
                     border.color:
-                        parent.hovered
-                        ? "#ffffff20"
-                        : "#ffffff0a"
+                        "#ffffff12"
                 }
-
-
-                onClicked:
-                    settingsPopup.open()
             }
         }
 
 
-        // ====================================================
-        // MAIN AREA
-        // ====================================================
+        // CONTENT
 
         RowLayout {
-
             Layout.fillWidth: true
-
             Layout.fillHeight: true
 
-            spacing: 32
+            spacing: 26
 
 
-            // =================================================
-            // ARTWORK
-            // =================================================
+            // ALBUM
 
             Item {
-
                 Layout.fillWidth: true
-
                 Layout.fillHeight: true
 
-                Layout.preferredWidth: 1
+                Layout.preferredWidth: 0.8
 
-
-                Item {
+                Image {
+                    id: artwork
 
                     width:
                         Math.min(
                             parent.width * 0.84,
-                            parent.height * 0.78
+                            parent.height * 0.84
                         )
 
                     height: width
 
                     anchors.centerIn: parent
 
+                    source:
+                        root.albumArt
+
+                    fillMode:
+                        Image.PreserveAspectCrop
+
+                    asynchronous: true
+
+                    visible:
+                        root.albumArt !== ""
+
+                    scale:
+                        1.0 +
+                        root.audioPulse * 0.025
+
+                    layer.enabled: true
 
                     Rectangle {
-
-                        anchors.fill: artwork
-
-                        anchors.margins: -16
-
-                        radius: 28
-
-                        color: "black"
-
-                        opacity: 0.45
-                    }
-
-
-                    Image {
-
-                        id: artwork
-
-                        anchors.fill: parent
-
-                        source:
-                            root.albumArt
-
-                        fillMode:
-                            Image.PreserveAspectCrop
-
-                        asynchronous: true
-
-                        cache: true
-
-                        visible:
-                            root.albumArt !== ""
-
-
-                        layer.enabled: true
-
-
-                        Rectangle {
-
-                            anchors.fill: parent
-
-                            radius: 24
-
-                            color: "transparent"
-
-                            border.width: 1
-
-                            border.color: "#ffffff18"
-                        }
-                    }
-
-
-                    Rectangle {
-
                         anchors.fill: parent
 
                         radius: 24
 
-                        visible:
-                            root.albumArt === ""
+                        color: "transparent"
 
+                        border.width: 1
 
-                        gradient: Gradient {
+                        border.color:
+                            "#ffffff20"
+                    }
+                }
 
-                            GradientStop {
-                                position: 0
-                                color: "#241735"
-                            }
+                Rectangle {
+                    anchors.fill: artwork
 
-                            GradientStop {
-                                position: 0.5
-                                color: "#11192c"
-                            }
+                    radius: 24
 
-                            GradientStop {
-                                position: 1
-                                color: "#090b12"
-                            }
+                    visible:
+                        root.albumArt === ""
+
+                    gradient: Gradient {
+
+                        GradientStop {
+                            position: 0
+                            color: "#24173c"
                         }
 
-
-                        Label {
-
-                            anchors.centerIn: parent
-
-                            text: "♫"
-
-                            color: "#ffffff25"
-
-                            font.pixelSize: 120
+                        GradientStop {
+                            position: 0.5
+                            color: "#10192d"
                         }
+
+                        GradientStop {
+                            position: 1
+                            color: "#080910"
+                        }
+                    }
+
+                    Label {
+                        anchors.centerIn: parent
+
+                        text: "♫"
+
+                        color: "#ffffff25"
+
+                        font.pixelSize: 110
                     }
                 }
             }
 
 
-            // =================================================
-            // LYRICS / TRACK
-            // =================================================
+            // RIGHT SIDE
 
             ColumnLayout {
-
                 Layout.fillWidth: true
-
                 Layout.fillHeight: true
 
-                Layout.preferredWidth: 1
+                Layout.preferredWidth: 1.2
 
-                spacing: 15
+                spacing: 12
 
+
+                // TITLE
 
                 ColumnLayout {
-
                     Layout.fillWidth: true
 
-                    spacing: 4
-
+                    spacing: 3
 
                     Label {
-
                         Layout.fillWidth: true
 
                         text:
                             player.connected
                             ? player.title
-                            : "Open Spotify and play something"
+                            : "Play something in Spotify"
 
                         color: "white"
 
-                        font.pixelSize: 30
-
+                        font.pixelSize: 27
                         font.bold: true
 
                         elide:
                             Text.ElideRight
                     }
 
-
                     Label {
-
                         Layout.fillWidth: true
 
                         text:
@@ -897,9 +748,9 @@ ApplicationWindow {
                             ? player.artist
                             : "Aura will detect it automatically"
 
-                        color: "#b4b6c2"
+                        color: "#aeb1bd"
 
-                        font.pixelSize: 16
+                        font.pixelSize: 15
 
                         elide:
                             Text.ElideRight
@@ -907,124 +758,127 @@ ApplicationWindow {
                 }
 
 
+                // LYRICS
+
                 Rectangle {
-
                     Layout.fillWidth: true
-
                     Layout.fillHeight: true
 
-                    radius: 22
+                    radius: 20
 
-                    color: "#06070b88"
+                    color: "#07080d9e"
 
                     border.width: 1
 
-                    border.color: "#ffffff0d"
+                    border.color:
+                        "#ffffff12"
 
                     clip: true
 
-
                     ListView {
-
                         id: lyricsView
 
                         anchors.fill: parent
 
-                        anchors.margins: 26
+                        anchors.margins: 22
 
                         visible:
                             root.showLyrics
 
-                        spacing:
-                            root.lyricSpacing
-
                         model:
                             root.lyricLines
 
+                        spacing:
+                            root.lyricSpacing
+
                         clip: true
 
-
-                        delegate: Text {
+                        delegate: Item {
 
                             required property var modelData
-
                             required property int index
-
 
                             width:
                                 lyricsView.width
 
+                            height:
+                                lineText.implicitHeight
 
-                            text:
-                                modelData.text === ""
-                                ? "♪"
-                                : modelData.text
+                            Text {
+                                id: lineText
 
+                                width:
+                                    parent.width
 
-                            wrapMode:
-                                Text.WordWrap
+                                text:
+                                    modelData.text === ""
+                                    ? "♪"
+                                    : modelData.text
 
+                                wrapMode:
+                                    Text.WordWrap
 
-                            horizontalAlignment:
-                                Text.AlignLeft
+                                color:
+                                    index ===
+                                    root.currentLyric
+                                    ? "white"
+                                    : "#ffffff"
 
+                                opacity:
+                                    index ===
+                                    root.currentLyric
+                                    ? 1
+                                    : root.lyricOpacity
 
-                            color:
-                                index === root.currentLyric
-                                ? "white"
-                                : "#ffffff"
+                                font.pixelSize:
+                                    index ===
+                                    root.currentLyric
+                                    ? root.lyricActiveSize
+                                    : root.lyricSize
 
+                                font.bold:
+                                    index ===
+                                    root.currentLyric
 
-                            opacity:
-                                index === root.currentLyric
-                                ? 1.0
-                                : root.lyricOpacity
+                                scale:
+                                    index ===
+                                    root.currentLyric
+                                    ? 1.02
+                                    : 1
 
-
-                            font.pixelSize:
-                                index === root.currentLyric
-                                ? root.lyricActiveSize
-                                : root.lyricSize
-
-
-                            font.bold:
-                                index === root.currentLyric
-
-
-                            scale:
-                                index === root.currentLyric
-                                ? 1.015
-                                : 1.0
-
-
-                            Behavior on opacity {
-                                NumberAnimation {
-                                    duration: 250
+                                Behavior on opacity {
+                                    NumberAnimation {
+                                        duration: 180
+                                    }
                                 }
-                            }
 
-
-                            Behavior on color {
-                                ColorAnimation {
-                                    duration: 250
+                                Behavior on scale {
+                                    NumberAnimation {
+                                        duration: 180
+                                    }
                                 }
-                            }
 
-
-                            Behavior on scale {
-                                NumberAnimation {
-                                    duration: 250
+                                Behavior on font.pixelSize {
+                                    NumberAnimation {
+                                        duration: 180
+                                    }
                                 }
                             }
                         }
                     }
 
-
-                    Column {
-
+                    Label {
                         anchors.centerIn: parent
 
-                        spacing: 12
+                        text:
+                            root.lyricsLoading
+                            ? "Finding lyrics..."
+                            : "Lyrics unavailable"
+
+                        color:
+                            "#ffffff50"
+
+                        font.pixelSize: 17
 
                         visible:
                             root.lyricsLoading ||
@@ -1032,167 +886,88 @@ ApplicationWindow {
                                 root.lyricLines.length === 0 &&
                                 root.plainLyrics === ""
                             )
-
-
-                        Label {
-
-                            anchors.horizontalCenter:
-                                parent.horizontalCenter
-
-                            text:
-                                root.lyricsLoading
-                                ? "Finding lyrics…"
-                                : "Lyrics unavailable"
-
-                            color: "#ffffff55"
-
-                            font.pixelSize: 18
-                        }
-                    }
-
-
-                    Flickable {
-
-                        anchors.fill: parent
-
-                        anchors.margins: 26
-
-                        visible:
-                            root.lyricLines.length === 0 &&
-                            root.plainLyrics !== ""
-
-                        contentWidth: width
-
-                        contentHeight:
-                            plainText.height
-
-
-                        Text {
-
-                            id: plainText
-
-                            width:
-                                parent.width
-
-                            text:
-                                root.plainLyrics
-
-                            color:
-                                "#ffffffaa"
-
-                            font.pixelSize:
-                                root.lyricSize
-
-                            lineHeight:
-                                1.25
-
-                            wrapMode:
-                                Text.WordWrap
-                        }
                     }
                 }
             }
         }
 
 
-        // ====================================================
         // VISUALIZER
-        // ====================================================
 
         Item {
-
             Layout.fillWidth: true
 
             height:
                 root.showVisualizer
-                ? 76
+                ? 62
                 : 0
 
             visible:
                 root.showVisualizer
 
-
             Row {
-
                 anchors.fill: parent
 
                 anchors.leftMargin: 12
-
                 anchors.rightMargin: 12
 
-                spacing: 4
-
+                spacing: 5
 
                 Repeater {
-
-                    model: 64
-
+                    model: 48
 
                     delegate: Rectangle {
 
                         required property int index
 
-
                         width:
                             (
                                 parent.width -
-                                63 * 4
-                            ) / 64
-
+                                47 * 5
+                            ) / 48
 
                         height:
                             Math.max(
-                                3,
+                                4,
                                 (
-                                    viz.bars.length > index
+                                    viz.bars.length >
+                                    index
                                     ? viz.bars[index]
                                     : 0
                                 )
                                 *
-                                68 *
+                                58 *
                                 root.visualizerHeight
                             )
-
 
                         anchors.verticalCenter:
                             parent.verticalCenter
 
-
                         radius:
                             width / 2
-
 
                         opacity:
                             root.visualizerOpacity
 
-
-                        gradient: Gradient {
+                        gradient:
+                            Gradient {
 
                             GradientStop {
                                 position: 0
-                                color: root.accent2
+                                color:
+                                    root.accent2
                             }
 
                             GradientStop {
-                                position: 0.48
-                                color: root.accent
+                                position: 0.55
+                                color:
+                                    root.accent
                             }
 
                             GradientStop {
                                 position: 1
-                                color: "#ff6bd6"
-                            }
-                        }
-
-
-                        Behavior on height {
-
-                            NumberAnimation {
-
-                                duration: 45
-
-                                easing.type:
-                                    Easing.OutCubic
+                                color:
+                                    "#ff63d8"
                             }
                         }
                     }
@@ -1201,19 +976,14 @@ ApplicationWindow {
         }
 
 
-        // ====================================================
-        // PLAYER CONTROLS
-        // ====================================================
+        // PLAYER
 
         ColumnLayout {
-
             Layout.fillWidth: true
 
-            spacing: 9
-
+            spacing: 6
 
             Slider {
-
                 id: progressSlider
 
                 Layout.fillWidth: true
@@ -1227,25 +997,41 @@ ApplicationWindow {
                     )
 
                 value:
-                    Math.min(
-                        player.position,
-                        player.length > 0
-                        ? player.length
-                        : 1
-                    )
+                    root.draggingProgress
+                    ? value
+                    : Math.min(
+                          root.displayedProgress,
+                          player.length > 0
+                          ? player.length
+                          : 1
+                      )
 
+                onPressedChanged: {
 
-                onMoved: {
+                    if (pressed) {
 
-                    if (
-                        player.length > 0
-                    ) {
-                        player.seek(value)
+                        root.draggingProgress =
+                            true
+
+                    }
+                    else {
+
+                        root.draggingProgress =
+                            false
+
+                        if (
+                            player.length > 0
+                        ) {
+
+                            player.seek(
+                                value
+                            )
+                        }
                     }
                 }
 
-
-                background: Rectangle {
+                background:
+                    Rectangle {
 
                     x:
                         progressSlider.leftPadding
@@ -1258,15 +1044,14 @@ ApplicationWindow {
                     width:
                         progressSlider.availableWidth
 
-                    height: 4
+                    height: 5
 
-                    radius: 2
+                    radius: 3
 
-                    color: "#ffffff16"
-
+                    color:
+                        "#ffffff18"
 
                     Rectangle {
-
                         width:
                             progressSlider.visualPosition *
                             parent.width
@@ -1274,15 +1059,15 @@ ApplicationWindow {
                         height:
                             parent.height
 
-                        radius: 2
+                        radius: 3
 
                         color:
                             root.accent
                     }
                 }
 
-
-                handle: Rectangle {
+                handle:
+                    Rectangle {
 
                     x:
                         progressSlider.leftPadding +
@@ -1297,63 +1082,58 @@ ApplicationWindow {
                         progressSlider.availableHeight / 2 -
                         height / 2
 
-                    width: 11
+                    width: 13
+                    height: 13
 
-                    height: 11
-
-                    radius: 5.5
+                    radius: 7
 
                     color: "white"
 
-                    visible:
-                        player.connected
+                    scale:
+                        progressSlider.pressed
+                        ? 1.25
+                        : 1
                 }
             }
 
 
             RowLayout {
-
                 Layout.fillWidth: true
 
-
                 Label {
-
                     text:
                         root.formatTime(
-                            player.position
+                            root.displayedProgress
                         )
 
-                    color: "#767986"
+                    color:
+                        "#777b88"
 
-                    font.pixelSize: 11
+                    font.pixelSize: 10
                 }
-
 
                 Item {
                     Layout.fillWidth: true
                 }
 
-
                 Label {
-
                     text:
                         root.formatTime(
                             player.length
                         )
 
-                    color: "#767986"
+                    color:
+                        "#777b88"
 
-                    font.pixelSize: 11
+                    font.pixelSize: 10
                 }
             }
 
 
             RowLayout {
-
                 Layout.fillWidth: true
 
-                spacing: 14
-
+                spacing: 15
 
                 Item {
                     Layout.fillWidth: true
@@ -1362,28 +1142,25 @@ ApplicationWindow {
 
                 // PREVIOUS
 
-                Button {
+                ToolButton {
+                    width: 50
+                    height: 46
 
-                    width: 48
-                    height: 48
+                    text: "⏮"
 
-                    hoverEnabled: true
-
-                    text: "‹"
-
+                    onClicked:
+                        player.previous()
 
                     contentItem: Text {
-
-                        text: parent.text
+                        text:
+                            parent.text
 
                         color:
                             parent.hovered
                             ? "white"
-                            : "#c0c1cb"
+                            : "#bfc1ca"
 
-                        font.pixelSize: 31
-
-                        font.bold: true
+                        font.pixelSize: 21
 
                         horizontalAlignment:
                             Text.AlignHCenter
@@ -1392,55 +1169,51 @@ ApplicationWindow {
                             Text.AlignVCenter
                     }
 
-
                     background:
                         Rectangle {
 
-                        radius: 16
+                        radius: 15
 
                         color:
                             parent.pressed
-                            ? "#ffffff1c"
+                            ? "#ffffff20"
                             : parent.hovered
-                            ? "#ffffff12"
-                            : "#ffffff08"
+                            ? "#ffffff13"
+                            : "#ffffff09"
 
                         border.width: 1
 
-                        border.color: "#ffffff10"
+                        border.color:
+                            "#ffffff12"
                     }
-
-
-                    onClicked:
-                        player.previous()
                 }
 
 
                 // PLAY
 
-                Button {
-
-                    width: 64
-                    height: 64
-
-                    hoverEnabled: true
+                ToolButton {
+                    width: 62
+                    height: 54
 
                     text:
                         player.playing
                         ? "Ⅱ"
                         : "▶"
 
+                    onClicked:
+                        player.playPause()
 
                     contentItem: Text {
+                        text:
+                            parent.text
 
-                        text: parent.text
-
-                        color: "#08090d"
+                        color:
+                            "#08090d"
 
                         font.pixelSize:
                             player.playing
-                            ? 21
-                            : 25
+                            ? 19
+                            : 23
 
                         font.bold: true
 
@@ -1451,27 +1224,24 @@ ApplicationWindow {
                             Text.AlignVCenter
                     }
 
-
                     background:
                         Rectangle {
 
-                        radius: 20
+                        radius: 18
 
                         color:
                             parent.pressed
-                            ? "#dddddd"
+                            ? "#d7d7d9"
                             : parent.hovered
-                            ? "#ffffff"
-                            : "#eeeeee"
-
+                            ? "white"
+                            : "#eeeeef"
 
                         scale:
                             parent.pressed
                             ? 0.94
                             : parent.hovered
-                            ? 1.03
-                            : 1.0
-
+                            ? 1.04
+                            : 1
 
                         Behavior on scale {
                             NumberAnimation {
@@ -1479,37 +1249,30 @@ ApplicationWindow {
                             }
                         }
                     }
-
-
-                    onClicked:
-                        player.playPause()
                 }
 
 
                 // NEXT
 
-                Button {
+                ToolButton {
+                    width: 50
+                    height: 46
 
-                    width: 48
-                    height: 48
+                    text: "⏭"
 
-                    hoverEnabled: true
-
-                    text: "›"
-
+                    onClicked:
+                        player.next()
 
                     contentItem: Text {
-
-                        text: parent.text
+                        text:
+                            parent.text
 
                         color:
                             parent.hovered
                             ? "white"
-                            : "#c0c1cb"
+                            : "#bfc1ca"
 
-                        font.pixelSize: 31
-
-                        font.bold: true
+                        font.pixelSize: 21
 
                         horizontalAlignment:
                             Text.AlignHCenter
@@ -1518,29 +1281,24 @@ ApplicationWindow {
                             Text.AlignVCenter
                     }
 
-
                     background:
                         Rectangle {
 
-                        radius: 16
+                        radius: 15
 
                         color:
                             parent.pressed
-                            ? "#ffffff1c"
+                            ? "#ffffff20"
                             : parent.hovered
-                            ? "#ffffff12"
-                            : "#ffffff08"
+                            ? "#ffffff13"
+                            : "#ffffff09"
 
                         border.width: 1
 
-                        border.color: "#ffffff10"
+                        border.color:
+                            "#ffffff12"
                     }
-
-
-                    onClicked:
-                        player.next()
                 }
-
 
                 Item {
                     Layout.fillWidth: true
@@ -1551,84 +1309,75 @@ ApplicationWindow {
 
 
     // ========================================================
-    // SETTINGS POPUP
+    // SETTINGS
     // ========================================================
 
     Popup {
-
         id: settingsPopup
 
         width: 390
-
         height: 600
 
-        anchors.centerIn: Overlay.overlay
+        anchors.centerIn:
+            Overlay.overlay
 
         modal: true
 
-        focus: true
-
         padding: 0
-
 
         background:
             Rectangle {
 
             radius: 22
 
-            color: "#111219f5"
+            color:
+                "#111219f8"
 
             border.width: 1
 
-            border.color: "#ffffff14"
+            border.color:
+                "#ffffff16"
         }
-
 
         ColumnLayout {
 
             anchors.fill: parent
 
-            anchors.margins: 24
+            anchors.margins: 22
 
-            spacing: 18
+            spacing: 12
 
 
             RowLayout {
 
                 Layout.fillWidth: true
 
-
                 Label {
-
-                    text: "Appearance"
+                    text: "Settings"
 
                     color: "white"
 
-                    font.pixelSize: 21
+                    font.pixelSize: 22
 
                     font.bold: true
                 }
-
 
                 Item {
                     Layout.fillWidth: true
                 }
 
-
-                Button {
-
+                ToolButton {
                     text: "×"
 
-                    flat: true
+                    width: 34
+                    height: 34
 
-                    width: 35
-
-                    height: 35
-
+                    onClicked:
+                        settingsPopup.close()
 
                     contentItem: Text {
-
-                        text: parent.text
+                        text:
+                            parent.text
 
                         color: "#aaa"
 
@@ -1640,10 +1389,6 @@ ApplicationWindow {
                         verticalAlignment:
                             Text.AlignVCenter
                     }
-
-
-                    onClicked:
-                        settingsPopup.close()
                 }
             }
 
@@ -1651,283 +1396,264 @@ ApplicationWindow {
             ScrollView {
 
                 Layout.fillWidth: true
-
                 Layout.fillHeight: true
 
                 clip: true
 
-
                 ColumnLayout {
 
                     width:
-                        settingsPopup.width - 48
+                        settingsPopup.width - 44
 
-                    spacing: 19
+                    spacing: 16
 
 
-                    // BACKGROUND
-
-                    Label {
-
+                    SectionTitle {
                         text: "BACKGROUND"
-
-                        color: root.accent2
-
-                        font.pixelSize: 10
-
-                        font.bold: true
-
-                        font.letterSpacing: 1.5
                     }
 
-
-                    SliderSetting {
+                    SettingSlider {
                         label: "Artwork opacity"
-                        value: root.backgroundOpacity
+                        targetValue:
+                            root.backgroundOpacity
                         from: 0
                         to: 1
 
-                        onChanged:
-                            root.backgroundOpacity = value
+                        onValueChanged:
+                            root.backgroundOpacity =
+                                value
                     }
 
-
-                    SliderSetting {
-                        label: "Background blur"
-                        value: root.backgroundBlur
+                    SettingSlider {
+                        label: "Blur"
+                        targetValue:
+                            root.backgroundBlur
                         from: 0
                         to: 1
 
-                        onChanged:
-                            root.backgroundBlur = value
+                        onValueChanged:
+                            root.backgroundBlur =
+                                value
                     }
 
-
-                    SliderSetting {
-                        label: "Background darkness"
-                        value: root.backgroundDim
+                    SettingSlider {
+                        label: "Darkness"
+                        targetValue:
+                            root.backgroundDim
                         from: 0
                         to: 0.9
 
-                        onChanged:
-                            root.backgroundDim = value
+                        onValueChanged:
+                            root.backgroundDim =
+                                value
                     }
 
-
-                    SliderSetting {
-                        label: "Artwork zoom"
-                        value: root.backgroundZoom
+                    SettingSlider {
+                        label: "Zoom"
+                        targetValue:
+                            root.backgroundZoom
                         from: 1
-                        to: 1.25
+                        to: 1.3
 
-                        onChanged:
-                            root.backgroundZoom = value
+                        onValueChanged:
+                            root.backgroundZoom =
+                                value
                     }
 
-
-                    SliderSetting {
-                        label: "Glow strength"
-                        value: root.glowStrength
+                    SettingSlider {
+                        label: "Glow"
+                        targetValue:
+                            root.glowStrength
                         from: 0
-                        to: 0.3
+                        to: 0.5
 
-                        onChanged:
-                            root.glowStrength = value
+                        onValueChanged:
+                            root.glowStrength =
+                                value
                     }
 
-
-                    SliderSetting {
+                    SettingSlider {
                         label: "Glow size"
-                        value: root.glowSize
+                        targetValue:
+                            root.glowSize
                         from: 0.5
                         to: 1.5
 
-                        onChanged:
-                            root.glowSize = value
+                        onValueChanged:
+                            root.glowSize =
+                                value
                     }
 
-
-                    SliderSetting {
+                    SettingSlider {
                         label: "Vignette"
-                        value: root.vignetteStrength
+                        targetValue:
+                            root.vignette
                         from: 0
-                        to: 0.9
+                        to: 1
 
-                        onChanged:
-                            root.vignetteStrength = value
+                        onValueChanged:
+                            root.vignette =
+                                value
                     }
 
-
-                    CheckSetting {
+                    SettingCheck {
                         label: "Animated background"
-                        checked: root.animatedBackground
+                        checkedValue:
+                            root.animatedBackground
 
-                        onChanged:
-                            root.animatedBackground = checked
+                        onValueChanged:
+                            root.animatedBackground =
+                                checked
                     }
 
 
-                    // VISUALIZER
-
-                    Label {
-
+                    SectionTitle {
                         text: "VISUALIZER"
-
-                        color: root.accent2
-
-                        font.pixelSize: 10
-
-                        font.bold: true
-
-                        font.letterSpacing: 1.5
-
-                        Layout.topMargin: 8
                     }
 
-
-                    SliderSetting {
-                        label: "Visualizer height"
-                        value: root.visualizerHeight
+                    SettingSlider {
+                        label: "Height"
+                        targetValue:
+                            root.visualizerHeight
                         from: 0.2
-                        to: 1.5
+                        to: 2
 
-                        onChanged:
-                            root.visualizerHeight = value
+                        onValueChanged:
+                            root.visualizerHeight =
+                                value
                     }
 
-
-                    SliderSetting {
-                        label: "Visualizer opacity"
-                        value: root.visualizerOpacity
+                    SettingSlider {
+                        label: "Opacity"
+                        targetValue:
+                            root.visualizerOpacity
                         from: 0.1
                         to: 1
 
-                        onChanged:
-                            root.visualizerOpacity = value
+                        onValueChanged:
+                            root.visualizerOpacity =
+                                value
                     }
 
+                    SettingSlider {
+                        label: "Sensitivity"
+                        targetValue:
+                            viz.sensitivity
+                        from: 0.1
+                        to: 5
 
-                    SliderSetting {
-                        label: "Audio sensitivity"
-                        value: viz.sensitivity
-                        from: 0.2
-                        to: 3
-
-                        onChanged:
-                            viz.sensitivity = value
+                        onValueChanged:
+                            viz.sensitivity =
+                                value
                     }
 
+                    SettingSlider {
+                        label: "Gain"
+                        targetValue:
+                            viz.gain
+                        from: 0.1
+                        to: 5
 
-                    SliderSetting {
-                        label: "Visualizer gain"
-                        value: viz.gain
-                        from: 0.2
-                        to: 3
-
-                        onChanged:
-                            viz.gain = value
+                        onValueChanged:
+                            viz.gain =
+                                value
                     }
 
-
-                    SliderSetting {
-                        label: "Bass response"
-                        value: viz.bassBoost
+                    SettingSlider {
+                        label: "Bass boost"
+                        targetValue:
+                            viz.bassBoost
                         from: 0
-                        to: 2
+                        to: 4
 
-                        onChanged:
-                            viz.bassBoost = value
+                        onValueChanged:
+                            viz.bassBoost =
+                                value
                     }
 
-
-                    SliderSetting {
+                    SettingSlider {
                         label: "Smoothing"
-                        value: viz.decay
+                        targetValue:
+                            viz.smoothing
                         from: 0
-                        to: 0.98
+                        to: 0.95
 
-                        onChanged:
-                            viz.decay = value
+                        onValueChanged:
+                            viz.smoothing =
+                                value
                     }
 
-
-                    CheckSetting {
+                    SettingCheck {
                         label: "Show visualizer"
-                        checked: root.showVisualizer
+                        checkedValue:
+                            root.showVisualizer
 
-                        onChanged:
-                            root.showVisualizer = checked
+                        onValueChanged:
+                            root.showVisualizer =
+                                checked
                     }
 
 
-                    // LYRICS
-
-                    Label {
-
+                    SectionTitle {
                         text: "LYRICS"
-
-                        color: root.accent2
-
-                        font.pixelSize: 10
-
-                        font.bold: true
-
-                        font.letterSpacing: 1.5
-
-                        Layout.topMargin: 8
                     }
 
-
-                    SliderSetting {
-                        label: "Lyrics size"
-                        value: root.lyricSize
+                    SettingSlider {
+                        label: "Text size"
+                        targetValue:
+                            root.lyricSize
                         from: 14
                         to: 32
 
-                        onChanged:
-                            root.lyricSize = value
+                        onValueChanged:
+                            root.lyricSize =
+                                value
                     }
 
-
-                    SliderSetting {
-                        label: "Active lyric size"
-                        value: root.lyricActiveSize
+                    SettingSlider {
+                        label: "Active line"
+                        targetValue:
+                            root.lyricActiveSize
                         from: 18
                         to: 42
 
-                        onChanged:
-                            root.lyricActiveSize = value
+                        onValueChanged:
+                            root.lyricActiveSize =
+                                value
                     }
 
-
-                    SliderSetting {
-                        label: "Inactive lyric opacity"
-                        value: root.lyricOpacity
+                    SettingSlider {
+                        label: "Inactive opacity"
+                        targetValue:
+                            root.lyricOpacity
                         from: 0.1
                         to: 0.9
 
-                        onChanged:
-                            root.lyricOpacity = value
+                        onValueChanged:
+                            root.lyricOpacity =
+                                value
                     }
 
-
-                    SliderSetting {
-                        label: "Lyric spacing"
-                        value: root.lyricSpacing
+                    SettingSlider {
+                        label: "Line spacing"
+                        targetValue:
+                            root.lyricSpacing
                         from: 4
-                        to: 35
+                        to: 30
 
-                        onChanged:
-                            root.lyricSpacing = value
+                        onValueChanged:
+                            root.lyricSpacing =
+                                value
                     }
 
-
-                    CheckSetting {
+                    SettingCheck {
                         label: "Show lyrics"
-                        checked: root.showLyrics
+                        checkedValue:
+                            root.showLyrics
 
-                        onChanged:
-                            root.showLyrics = checked
+                        onValueChanged:
+                            root.showLyrics =
+                                checked
                     }
                 }
             }
@@ -1936,61 +1662,73 @@ ApplicationWindow {
 
 
     // ========================================================
-    // SETTING COMPONENTS
+    // COMPONENTS
     // ========================================================
 
-    component SliderSetting: ColumnLayout {
+    component SectionTitle: Label {
+
+        color:
+            root.accent2
+
+        font.pixelSize: 10
+
+        font.bold: true
+
+        font.letterSpacing: 1.5
+
+        Layout.topMargin: 6
+    }
+
+
+    component SettingSlider: ColumnLayout {
 
         property string label: ""
 
-        property real value: 0
+        property real targetValue: 0
 
         property real from: 0
 
         property real to: 1
 
-
-        signal changed(real value)
-
-
-        spacing: 5
+        signal valueChanged(real value)
 
         Layout.fillWidth: true
 
+        spacing: 4
 
         RowLayout {
 
             Layout.fillWidth: true
 
-
             Label {
+                text:
+                    parent.parent.label
 
-                text: parent.parent.label
-
-                color: "#d6d7df"
+                color:
+                    "#d7d8df"
 
                 font.pixelSize: 12
             }
-
 
             Item {
                 Layout.fillWidth: true
             }
 
-
             Label {
-
                 text:
-                    parent.parent.value.toFixed(2)
+                    parent.parent.targetValue
+                    .toFixed(2)
 
-                color: "#777a87"
+                color:
+                    "#707480"
 
                 font.pixelSize: 10
             }
         }
 
-
         Slider {
+
+            id: slider
 
             Layout.fillWidth: true
 
@@ -2001,56 +1739,51 @@ ApplicationWindow {
                 parent.parent.to
 
             value:
-                parent.parent.value
-
+                parent.parent.targetValue
 
             onMoved:
-                parent.parent.changed(value)
+                parent.parent.valueChanged(
+                    value
+                )
         }
     }
 
 
-    component CheckSetting: RowLayout {
+    component SettingCheck: RowLayout {
 
         property string label: ""
 
-        property bool checked: false
+        property bool checkedValue: false
 
-
-        signal changed(bool checked)
-
+        signal valueChanged(bool checked)
 
         Layout.fillWidth: true
-
 
         Label {
 
             text:
                 parent.label
 
-            color: "#d6d7df"
+            color:
+                "#d7d8df"
 
             font.pixelSize: 12
 
             Layout.fillWidth: true
         }
 
-
         Switch {
 
             checked:
-                parent.checked
-
+                parent.checkedValue
 
             onToggled:
-                parent.changed(checked)
+                parent.valueChanged(
+                    checked
+                )
         }
     }
 
-
-    // ========================================================
-    // TIME
-    // ========================================================
 
     function formatTime(ms)
     {
@@ -2061,22 +1794,18 @@ ApplicationWindow {
             return "0:00"
         }
 
-
         var total =
             Math.floor(
                 ms / 1000
             )
-
 
         var minutes =
             Math.floor(
                 total / 60
             )
 
-
         var seconds =
             total % 60
-
 
         return (
             minutes +
