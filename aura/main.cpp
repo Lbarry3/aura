@@ -7,12 +7,14 @@
 #include <QUrl>
 #include <QString>
 #include <QObject>
+#include <QDebug>
 
 #include <cmath>
 #include <algorithm>
 
 #ifdef _WIN32
 #include <windows.h>
+
 #include <winrt/base.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
@@ -45,8 +47,8 @@ public:
         : QObject(parent)
     {
 #ifdef _WIN32
-        // Wait until the Qt event loop has started before
-        // initializing Windows Runtime.
+        // Delay Windows Runtime initialization until Qt's
+        // event loop has started.
         QTimer::singleShot(
             1000,
             this,
@@ -55,6 +57,7 @@ public:
 #endif
     }
 
+
     ~Player()
     {
 #ifdef _WIN32
@@ -62,45 +65,54 @@ public:
             try {
                 winrt::uninit_apartment();
             }
-            catch (...) {}
+            catch (...) {
+            }
         }
 #endif
     }
+
 
     bool connected() const
     {
         return m_connected;
     }
 
+
     bool playing() const
     {
         return m_playing;
     }
+
 
     QString title() const
     {
         return m_title;
     }
 
+
     QString artist() const
     {
         return m_artist;
     }
+
 
     QString artUrl() const
     {
         return m_artUrl;
     }
 
+
     QString trackId() const
     {
         return m_trackId;
     }
 
+
     qint64 length() const
     {
         return m_length;
     }
+
 
     qint64 position() const
     {
@@ -116,10 +128,12 @@ public:
     {
 #ifdef _WIN32
         try {
-            if (m_session)
+            if (m_session) {
                 m_session.TryTogglePlayPauseAsync();
+            }
         }
-        catch (...) {}
+        catch (...) {
+        }
 #endif
     }
 
@@ -132,10 +146,12 @@ public:
     {
 #ifdef _WIN32
         try {
-            if (m_session)
+            if (m_session) {
                 m_session.TrySkipNextAsync();
+            }
         }
-        catch (...) {}
+        catch (...) {
+        }
 #endif
     }
 
@@ -148,10 +164,12 @@ public:
     {
 #ifdef _WIN32
         try {
-            if (m_session)
+            if (m_session) {
                 m_session.TrySkipPreviousAsync();
+            }
         }
-        catch (...) {}
+        catch (...) {
+        }
 #endif
     }
 
@@ -164,25 +182,29 @@ public:
     {
 #ifdef _WIN32
         try {
-            if (m_session) {
 
-                const int64_t ticks =
-                    static_cast<int64_t>(
-                        milliseconds
-                    ) * 10000;
+            if (!m_session)
+                return;
 
-                m_session.TryChangePlaybackPositionAsync(
-                    ticks
-                );
-            }
+
+            const int64_t ticks =
+                static_cast<int64_t>(
+                    milliseconds
+                ) * 10000;
+
+
+            m_session.TryChangePlaybackPositionAsync(
+                ticks
+            );
         }
-        catch (...) {}
+        catch (...) {
+        }
 #endif
     }
 
 
     // --------------------------------------------------------
-    // OPEN SPOTIFY URI
+    // OPEN URI
     // --------------------------------------------------------
 
     Q_INVOKABLE void openUri(
@@ -205,11 +227,21 @@ private:
 #ifdef _WIN32
 
     // ========================================================
-    // WINDOWS MEDIA INITIALIZATION
+    // INITIALIZE WINDOWS MEDIA SESSION
     // ========================================================
 
     void initialize()
     {
+        qDebug()
+            << "========================================";
+
+        qDebug()
+            << "Aura: Initializing Windows media system...";
+
+        qDebug()
+            << "========================================";
+
+
         try {
 
             winrt::init_apartment(
@@ -218,10 +250,20 @@ private:
 
             m_initialized = true;
 
+
+            qDebug()
+                << "Aura: WinRT initialized.";
+
+
             m_manager =
                 winrt::Windows::Media::Control::
                 GlobalSystemMediaTransportControlsSessionManager::
                 RequestAsync().get();
+
+
+            qDebug()
+                << "Aura: Media session manager obtained.";
+
 
             connect(
                 &m_timer,
@@ -230,12 +272,47 @@ private:
                 &Player::poll
             );
 
+
             m_timer.start(500);
 
+
+            // Run immediately rather than waiting for the
+            // first timer tick.
             poll();
 
         }
+        catch (
+            const winrt::hresult_error &e
+        ) {
+
+            qDebug()
+                << "Aura: WINRT INITIALIZATION ERROR:";
+
+
+            qDebug()
+                << QString::fromWCharArray(
+                    e.message().c_str()
+                );
+
+
+            qDebug()
+                << "Aura: HRESULT:"
+                << Qt::hex
+                << static_cast<unsigned long>(
+                    e.code().value
+                );
+
+
+            m_connected = false;
+
+            emit updated();
+
+        }
         catch (...) {
+
+            qDebug()
+                << "Aura: UNKNOWN INITIALIZATION ERROR.";
+
 
             m_connected = false;
 
@@ -245,7 +322,7 @@ private:
 
 
     // ========================================================
-    // FIND SPOTIFY / MEDIA SESSION
+    // POLL WINDOWS MEDIA SESSIONS
     // ========================================================
 
     void poll()
@@ -253,6 +330,9 @@ private:
         try {
 
             if (!m_manager) {
+
+                qDebug()
+                    << "Aura: No media session manager.";
 
                 m_connected = false;
 
@@ -265,22 +345,28 @@ private:
             auto sessions =
                 m_manager.GetSessions();
 
+
             const uint32_t count =
                 sessions.Size();
+
+
+            qDebug()
+                << "Aura: Windows media sessions:"
+                << count;
 
 
             winrt::Windows::Media::Control::
                 GlobalSystemMediaTransportControlsSession
                 spotifySession{ nullptr };
 
+
             winrt::Windows::Media::Control::
                 GlobalSystemMediaTransportControlsSession
-                activeSession{ nullptr };
+                firstSession{ nullptr };
 
 
             // ------------------------------------------------
-            // Look through every Windows media session.
-            // Prefer Spotify.
+            // Examine every Windows media session.
             // ------------------------------------------------
 
             for (
@@ -293,26 +379,46 @@ private:
                     sessions.GetAt(i);
 
 
-                // Remember the first session as fallback.
-                if (!activeSession)
-                    activeSession = session;
+                if (!firstSession) {
+                    firstSession = session;
+                }
 
 
-                auto source =
-                    session.SourceAppUserModelId();
+                QString sourceName;
 
 
-                QString sourceName =
-                    QString::fromStdWString(
-                        std::wstring(
-                            source.c_str()
-                        )
-                    );
+                try {
+
+                    auto source =
+                        session.SourceAppUserModelId();
 
 
-                // Spotify's Windows media session can have
-                // different AppUserModelIDs, so use a
-                // case-insensitive contains check.
+                    sourceName =
+                        QString::fromStdWString(
+                            std::wstring(
+                                source.c_str()
+                            )
+                        );
+
+                }
+                catch (...) {
+
+                    sourceName =
+                        QStringLiteral(
+                            "<unable to read source>"
+                        );
+                }
+
+
+                qDebug()
+                    << "Aura: Session"
+                    << i
+                    << "Source:"
+                    << sourceName;
+
+
+                // Spotify normally contains "Spotify" in
+                // its AppUserModelId.
                 if (
                     sourceName.contains(
                         QStringLiteral("Spotify"),
@@ -320,7 +426,13 @@ private:
                     )
                 ) {
 
-                    spotifySession = session;
+                    qDebug()
+                        << "Aura: *** SPOTIFY SESSION FOUND ***";
+
+
+                    spotifySession =
+                        session;
+
 
                     break;
                 }
@@ -328,8 +440,7 @@ private:
 
 
             // ------------------------------------------------
-            // Prefer Spotify.
-            // Otherwise use the active/first session.
+            // Choose Spotify session.
             // ------------------------------------------------
 
             if (spotifySession) {
@@ -337,26 +448,43 @@ private:
                 m_session =
                     spotifySession;
 
-            }
-            else if (activeSession) {
 
+                qDebug()
+                    << "Aura: Using Spotify session.";
+
+            }
+            else if (firstSession) {
+
+                // Fallback to the first Windows media session.
+                // This helps diagnose cases where Spotify's
+                // AppUserModelId is unusual.
                 m_session =
-                    activeSession;
+                    firstSession;
+
+
+                qDebug()
+                    << "Aura: Spotify not found."
+                    << "Using first available session.";
 
             }
             else {
 
                 m_session = nullptr;
+
+
+                qDebug()
+                    << "Aura: NO MEDIA SESSIONS FOUND.";
             }
 
 
             // ------------------------------------------------
-            // No media session
+            // No session
             // ------------------------------------------------
 
             if (!m_session) {
 
                 m_connected = false;
+
                 m_playing = false;
 
                 m_title.clear();
@@ -367,17 +495,15 @@ private:
                 m_position = 0;
                 m_length = 0;
 
+
                 emit updated();
 
                 return;
             }
 
 
-            m_connected = true;
-
-
             // ------------------------------------------------
-            // Get song information
+            // Media properties
             // ------------------------------------------------
 
             auto properties =
@@ -385,33 +511,6 @@ private:
                     .TryGetMediaPropertiesAsync()
                     .get();
 
-
-            // ------------------------------------------------
-            // Playback state
-            // ------------------------------------------------
-
-            auto playback =
-                m_session.GetPlaybackInfo();
-
-
-            if (playback) {
-
-                m_playing =
-                    playback.PlaybackStatus() ==
-                    winrt::Windows::Media::Control::
-                    GlobalSystemMediaTransportControlsSessionPlaybackStatus::
-                    Playing;
-
-            }
-            else {
-
-                m_playing = false;
-            }
-
-
-            // ------------------------------------------------
-            // Track title / artist
-            // ------------------------------------------------
 
             if (properties) {
 
@@ -434,11 +533,49 @@ private:
                         )
                     );
 
+
+                qDebug()
+                    << "Aura: Track:"
+                    << m_title
+                    << "-"
+                    << m_artist;
+
             }
             else {
 
+                qDebug()
+                    << "Aura: Could not get media properties.";
+
                 m_title.clear();
                 m_artist.clear();
+            }
+
+
+            // ------------------------------------------------
+            // Playback state
+            // ------------------------------------------------
+
+            auto playback =
+                m_session.GetPlaybackInfo();
+
+
+            if (playback) {
+
+                m_playing =
+                    playback.PlaybackStatus() ==
+                    winrt::Windows::Media::Control::
+                    GlobalSystemMediaTransportControlsSessionPlaybackStatus::
+                    Playing;
+
+
+                qDebug()
+                    << "Aura: Playing:"
+                    << m_playing;
+
+            }
+            else {
+
+                m_playing = false;
             }
 
 
@@ -470,12 +607,44 @@ private:
                 / 10000;
 
 
-            // Windows media sessions do not reliably expose
-            // Spotify album art as a URL through this API.
+            // Windows media sessions don't provide a normal
+            // Spotify artwork URL through this API.
             m_artUrl.clear();
+
+
+            m_connected = true;
+
+        }
+        catch (
+            const winrt::hresult_error &e
+        ) {
+
+            qDebug()
+                << "Aura: WINRT POLL ERROR:";
+
+
+            qDebug()
+                << QString::fromWCharArray(
+                    e.message().c_str()
+                );
+
+
+            qDebug()
+                << "Aura: HRESULT:"
+                << Qt::hex
+                << static_cast<unsigned long>(
+                    e.code().value
+                );
+
+
+            m_connected = false;
 
         }
         catch (...) {
+
+            qDebug()
+                << "Aura: UNKNOWN POLLING ERROR.";
+
 
             m_connected = false;
         }
@@ -500,6 +669,7 @@ private:
 
     bool m_initialized = false;
 
+
 #else
 
     QTimer m_timer;
@@ -508,16 +678,21 @@ private:
 
 
     bool m_connected = false;
+
     bool m_playing = false;
 
 
     QString m_title;
+
     QString m_artist;
+
     QString m_artUrl;
+
     QString m_trackId;
 
 
     qint64 m_position = 0;
+
     qint64 m_length = 0;
 };
 
@@ -557,8 +732,9 @@ public:
         : QObject(parent)
     {
 
-        for (int i = 0; i < 48; ++i)
+        for (int i = 0; i < 48; ++i) {
             m_bars.append(0.0);
+        }
 
 
         connect(
@@ -592,8 +768,9 @@ public:
                 m_gain,
                 value
             )
-        )
+        ) {
             return;
+        }
 
 
         m_gain = value;
@@ -615,8 +792,9 @@ public:
                 m_decay,
                 value
             )
-        )
+        ) {
             return;
+        }
 
 
         m_decay = value;
@@ -649,8 +827,7 @@ private:
                 (
                     std::sin(
                         m_phase +
-                        static_cast<double>(i) *
-                        0.42
+                        static_cast<double>(i) * 0.42
                     )
                     + 1.0
                 )
@@ -677,10 +854,10 @@ private:
 
             double value =
                 current *
-                smoothing
+                    smoothing
                 +
                 target *
-                (1.0 - smoothing);
+                    (1.0 - smoothing);
 
 
             value =
@@ -691,8 +868,7 @@ private:
                 );
 
 
-            m_bars[i] =
-                value;
+            m_bars[i] = value;
         }
 
 
@@ -836,8 +1012,9 @@ int main(
 
     if (
         engine.rootObjects().isEmpty()
-    )
+    ) {
         return 1;
+    }
 
 
     return app.exec();
@@ -845,4 +1022,3 @@ int main(
 
 
 #include "main.moc"
-
