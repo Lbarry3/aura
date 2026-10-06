@@ -2,19 +2,16 @@
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QDesktopServices>
-#include <QSettings>
 #include <QTimer>
 #include <QVariantList>
 #include <QUrl>
-
-#include <algorithm>
-#include <cmath>
-#include <string>
+#include <QString>
 
 #ifdef _WIN32
 #include <windows.h>
 #include <winrt/base.h>
 #include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Media.Control.h>
 
 #pragma comment(lib, "windowsapp.lib")
@@ -27,14 +24,14 @@ class Player : public QObject
 {
     Q_OBJECT
 
-    Q_PROPERTY(bool connected MEMBER m_conn NOTIFY updated)
-    Q_PROPERTY(bool playing MEMBER m_play NOTIFY updated)
-    Q_PROPERTY(QString title MEMBER m_title NOTIFY updated)
-    Q_PROPERTY(QString artist MEMBER m_artist NOTIFY updated)
-    Q_PROPERTY(QString artUrl MEMBER m_art NOTIFY updated)
-    Q_PROPERTY(QString trackId MEMBER m_tid NOTIFY updated)
-    Q_PROPERTY(qint64 length MEMBER m_len NOTIFY updated)
-    Q_PROPERTY(qint64 position MEMBER m_pos NOTIFY updated)
+    Q_PROPERTY(bool connected READ connected NOTIFY updated)
+    Q_PROPERTY(bool playing READ playing NOTIFY updated)
+    Q_PROPERTY(QString title READ title NOTIFY updated)
+    Q_PROPERTY(QString artist READ artist NOTIFY updated)
+    Q_PROPERTY(QString artUrl READ artUrl NOTIFY updated)
+    Q_PROPERTY(QString trackId READ trackId NOTIFY updated)
+    Q_PROPERTY(qint64 length READ length NOTIFY updated)
+    Q_PROPERTY(qint64 position READ position NOTIFY updated)
 
 public:
 
@@ -47,24 +44,24 @@ public:
 
         try
         {
-            m_mgr =
+            m_manager =
                 winrt::Windows::Media::Control::
                 GlobalSystemMediaTransportControlsSessionManager::
                 RequestAsync().get();
         }
         catch (...)
         {
-            m_mgr = nullptr;
+            m_manager = nullptr;
         }
 
         connect(
-            &timer,
+            &m_timer,
             &QTimer::timeout,
             this,
             &Player::poll
         );
 
-        timer.start(500);
+        m_timer.start(500);
 
         poll();
     }
@@ -75,9 +72,46 @@ public:
     }
 
 
-    // -----------------------------------------------------
-    // Playback controls
-    // -----------------------------------------------------
+    bool connected() const
+    {
+        return m_connected;
+    }
+
+    bool playing() const
+    {
+        return m_playing;
+    }
+
+    QString title() const
+    {
+        return m_title;
+    }
+
+    QString artist() const
+    {
+        return m_artist;
+    }
+
+    QString artUrl() const
+    {
+        return m_artUrl;
+    }
+
+    QString trackId() const
+    {
+        return m_trackId;
+    }
+
+    qint64 length() const
+    {
+        return m_length;
+    }
+
+    qint64 position() const
+    {
+        return m_position;
+    }
+
 
     Q_INVOKABLE void playPause()
     {
@@ -124,9 +158,6 @@ public:
         {
             if (m_session)
             {
-                // Windows Runtime uses 100-nanosecond ticks.
-                // 1 millisecond = 10,000 ticks.
-
                 const int64_t ticks =
                     static_cast<int64_t>(milliseconds) * 10000;
 
@@ -145,25 +176,29 @@ public:
     }
 
 
-    // -----------------------------------------------------
-    // Spotify / media session polling
-    // -----------------------------------------------------
+private:
 
     void poll()
     {
         try
         {
-            if (!m_mgr)
+            if (!m_manager)
             {
-                m_conn = false;
+                m_connected = false;
                 emit updated();
                 return;
             }
 
 
-            auto sessions = m_mgr.GetSessions();
+            auto sessions =
+                m_manager.GetSessions();
 
-            const uint32_t count = sessions.Size();
+
+            // Don't use range-for.
+            // Don't use hstring::npos.
+
+            uint32_t count =
+                sessions.Size();
 
 
             winrt::Windows::Media::Control::
@@ -171,26 +206,21 @@ public:
                 found{ nullptr };
 
 
-            // -------------------------------------------------
-            // Find Spotify.
-            //
-            // We deliberately use Size()/GetAt() rather than
-            // range-for because this is more reliable with the
-            // Windows SDK C++/WinRT headers on GitHub Actions.
-            // -------------------------------------------------
-
             for (uint32_t i = 0; i < count; ++i)
             {
-                auto session = sessions.GetAt(i);
+                auto session =
+                    sessions.GetAt(i);
 
-                auto sourceId =
+
+                auto source =
                     session.SourceAppUserModelId();
 
-                std::wstring source =
-                    sourceId.c_str();
 
                 QString sourceName =
-                    QString::fromStdWString(source);
+                    QString::fromStdWString(
+                        std::wstring(source.c_str())
+                    );
+
 
                 if (sourceName.contains(
                         QStringLiteral("Spotify"),
@@ -202,128 +232,111 @@ public:
             }
 
 
-            // -------------------------------------------------
-            // If Spotify isn't available, use the first
-            // media session.
-            // -------------------------------------------------
-
             if (!found && count > 0)
             {
-                found = sessions.GetAt(0);
+                found =
+                    sessions.GetAt(0);
             }
 
 
             m_session = found;
 
-            m_conn =
-                static_cast<bool>(m_session);
 
-
-            // -------------------------------------------------
-            // Read current media information
-            // -------------------------------------------------
-
-            if (m_session)
+            if (!m_session)
             {
-                auto props =
-                    m_session
-                    .TryGetMediaPropertiesAsync()
-                    .get();
+                m_connected = false;
+                m_playing = false;
+
+                m_title.clear();
+                m_artist.clear();
+                m_trackId.clear();
+
+                m_position = 0;
+                m_length = 0;
+
+                emit updated();
+                return;
+            }
 
 
-                auto playbackInfo =
-                    m_session.GetPlaybackInfo();
+            m_connected = true;
 
 
-                auto timeline =
-                    m_session.GetTimelineProperties();
+            // IMPORTANT:
+            // This is TryGetMediaPropertiesAsync(),
+            // NOT GetMediaPropertiesAsync().
+
+            auto properties =
+                m_session
+                .TryGetMediaPropertiesAsync()
+                .get();
 
 
-                // -------------------------------------------------
-                // Playing state
-                // -------------------------------------------------
-
-                if (playbackInfo)
-                {
-                    m_play =
-                        playbackInfo.PlaybackStatus() ==
-                        winrt::Windows::Media::Control::
-                        GlobalSystemMediaTransportControlsSessionPlaybackStatus::
-                        Playing;
-                }
-                else
-                {
-                    m_play = false;
-                }
+            auto playback =
+                m_session.GetPlaybackInfo();
 
 
-                // -------------------------------------------------
-                // Track title / artist
-                // -------------------------------------------------
-
-                if (props)
-                {
-                    std::wstring title =
-                        props.Title().c_str();
-
-                    std::wstring artist =
-                        props.Artist().c_str();
+            auto timeline =
+                m_session.GetTimelineProperties();
 
 
-                    m_title =
-                        QString::fromStdWString(title);
-
-                    m_artist =
-                        QString::fromStdWString(artist);
-                }
-                else
-                {
-                    m_title.clear();
-                    m_artist.clear();
-                }
-
-
-                // -------------------------------------------------
-                // Track ID used by QML to detect track changes
-                // -------------------------------------------------
-
-                m_tid =
-                    m_title +
-                    QStringLiteral("|") +
-                    m_artist;
+            if (playback)
+            {
+                m_playing =
+                    playback.PlaybackStatus() ==
+                    winrt::Windows::Media::Control::
+                    GlobalSystemMediaTransportControlsSessionPlaybackStatus::
+                    Playing;
+            }
+            else
+            {
+                m_playing = false;
+            }
 
 
-                // -------------------------------------------------
-                // Position / duration
-                //
-                // TimeSpan is in 100-nanosecond units.
-                // -------------------------------------------------
-
-                m_pos =
-                    timeline.Position().count() / 10000;
-
-                m_len =
-                    timeline.EndTime().count() / 10000;
+            if (properties)
+            {
+                m_title =
+                    QString::fromStdWString(
+                        std::wstring(
+                            properties.Title().c_str()
+                        )
+                    );
 
 
-                // Artwork is handled separately by QML.
-                m_art.clear();
+                m_artist =
+                    QString::fromStdWString(
+                        std::wstring(
+                            properties.Artist().c_str()
+                        )
+                    );
             }
             else
             {
                 m_title.clear();
                 m_artist.clear();
-                m_tid.clear();
-
-                m_pos = 0;
-                m_len = 0;
-
-                m_play = false;
             }
+
+
+            m_trackId =
+                m_title +
+                QStringLiteral("|") +
+                m_artist;
+
+
+            m_position =
+                timeline.Position().count() / 10000;
+
+
+            m_length =
+                timeline.EndTime().count() / 10000;
+
+
+            m_artUrl.clear();
         }
         catch (...)
         {
-            m_conn = false;
+            m_connected = false;
         }
 
 
@@ -338,26 +351,26 @@ signals:
 
 private:
 
-    QTimer timer;
+    QTimer m_timer;
 
 
-    bool m_conn = false;
-    bool m_play = false;
+    bool m_connected = false;
+    bool m_playing = false;
 
 
     QString m_title;
     QString m_artist;
-    QString m_art;
-    QString m_tid;
+    QString m_artUrl;
+    QString m_trackId;
 
 
-    qint64 m_len = 0;
-    qint64 m_pos = 0;
+    qint64 m_position = 0;
+    qint64 m_length = 0;
 
 
     winrt::Windows::Media::Control::
         GlobalSystemMediaTransportControlsSessionManager
-        m_mgr{ nullptr };
+        m_manager{ nullptr };
 
 
     winrt::Windows::Media::Control::
@@ -365,26 +378,21 @@ private:
         m_session{ nullptr };
 };
 
-
 #else
 
-
-// =========================================================
-// Non-Windows fallback
-// =========================================================
 
 class Player : public QObject
 {
     Q_OBJECT
 
-    Q_PROPERTY(bool connected MEMBER m_conn NOTIFY updated)
-    Q_PROPERTY(bool playing MEMBER m_play NOTIFY updated)
-    Q_PROPERTY(QString title MEMBER m_title NOTIFY updated)
-    Q_PROPERTY(QString artist MEMBER m_artist NOTIFY updated)
-    Q_PROPERTY(QString artUrl MEMBER m_art NOTIFY updated)
-    Q_PROPERTY(QString trackId MEMBER m_tid NOTIFY updated)
-    Q_PROPERTY(qint64 length MEMBER m_len NOTIFY updated)
-    Q_PROPERTY(qint64 position MEMBER m_pos NOTIFY updated)
+    Q_PROPERTY(bool connected READ connected NOTIFY updated)
+    Q_PROPERTY(bool playing READ playing NOTIFY updated)
+    Q_PROPERTY(QString title READ title NOTIFY updated)
+    Q_PROPERTY(QString artist READ artist NOTIFY updated)
+    Q_PROPERTY(QString artUrl READ artUrl NOTIFY updated)
+    Q_PROPERTY(QString trackId READ trackId NOTIFY updated)
+    Q_PROPERTY(qint64 length READ length NOTIFY updated)
+    Q_PROPERTY(qint64 position READ position NOTIFY updated)
 
 public:
 
@@ -393,59 +401,37 @@ public:
     {
     }
 
+    bool connected() const { return false; }
+    bool playing() const { return false; }
+    QString title() const { return {}; }
+    QString artist() const { return {}; }
+    QString artUrl() const { return {}; }
+    QString trackId() const { return {}; }
+    qint64 length() const { return 0; }
+    qint64 position() const { return 0; }
 
-    Q_INVOKABLE void playPause()
-    {
-    }
-
-
-    Q_INVOKABLE void next()
-    {
-    }
-
-
-    Q_INVOKABLE void previous()
-    {
-    }
-
-
-    Q_INVOKABLE void seek(qint64)
-    {
-    }
-
+    Q_INVOKABLE void playPause() {}
+    Q_INVOKABLE void next() {}
+    Q_INVOKABLE void previous() {}
+    Q_INVOKABLE void seek(qint64) {}
 
     Q_INVOKABLE void openUri(const QString &uri)
     {
         QDesktopServices::openUrl(QUrl(uri));
     }
 
-
 signals:
 
     void updated();
-
-
-private:
-
-    bool m_conn = false;
-    bool m_play = false;
-
-    QString m_title;
-    QString m_artist;
-    QString m_art;
-    QString m_tid;
-
-    qint64 m_len = 0;
-    qint64 m_pos = 0;
 };
 
 #endif
 
 
 
-// =========================================================
+// ============================================================
 // Visualizer
-// =========================================================
+// ============================================================
 
 class Viz : public QObject
 {
@@ -453,50 +439,67 @@ class Viz : public QObject
 
     Q_PROPERTY(
         QVariantList bars
-        MEMBER m_bars
+        READ bars
         NOTIFY barsChanged
     )
 
-    Q_PROPERTY(
-        qreal gain
-        MEMBER m_gain
-    )
-
-    Q_PROPERTY(
-        qreal decay
-        MEMBER m_decay
-    )
-
-
 public:
 
-    static constexpr int B = 48;
-
-
     explicit Viz(QObject *parent = nullptr)
-        : QObject(parent),
-          phase(0.0)
+        : QObject(parent)
     {
-        m_bars =
-            QVariantList(B, 0.0);
-
+        for (int i = 0; i < 48; ++i)
+            m_bars.append(0.0);
 
         connect(
-            &timer,
+            &m_timer,
             &QTimer::timeout,
             this,
-            &Viz::tick
+            &Viz::update
         );
 
+        m_timer.start(33);
+    }
 
-        timer.start(33);
+
+    QVariantList bars() const
+    {
+        return m_bars;
     }
 
 
     Q_INVOKABLE void reset()
     {
-        m_bars =
-            QVariantList(B, 0.0);
+        for (int i = 0; i < m_bars.size(); ++i)
+            m_bars[i] = 0.0;
+
+        emit barsChanged();
+    }
+
+
+private:
+
+    void update()
+    {
+        m_phase += 0.12;
+
+        for (int i = 0; i < m_bars.size(); ++i)
+        {
+            double value =
+                (
+                    std::sin(
+                        m_phase +
+                        static_cast<double>(i) * 0.42
+                    )
+                    + 1.0
+                ) / 2.0;
+
+            m_bars[i] =
+                std::max(
+                    0.0,
+                    value * 0.8
+                );
+        }
 
         emit barsChanged();
     }
@@ -509,64 +512,18 @@ signals:
 
 private:
 
-    void tick()
-    {
-        phase += 0.12;
-
-
-        for (int i = 0; i < B; ++i)
-        {
-            double wave =
-                (
-                    std::sin(
-                        phase +
-                        static_cast<double>(i) * 0.42
-                    )
-                    + 1.0
-                ) / 2.0;
-
-
-            double value =
-                std::max(
-                    0.0,
-                    std::min(
-                        1.0,
-                        wave * 0.65 * m_gain
-                    )
-                );
-
-
-            double old =
-                m_bars[i].toDouble();
-
-
-            m_bars[i] =
-                std::max(
-                    value,
-                    old * m_decay
-                );
-        }
-
-
-        emit barsChanged();
-    }
-
-
-    QTimer timer;
+    QTimer m_timer;
 
     QVariantList m_bars;
 
-    qreal m_gain = 1.6;
-    qreal m_decay = 0.85;
-
-    double phase;
+    double m_phase = 0.0;
 };
 
 
 
-// =========================================================
-// Authentication / settings
-// =========================================================
+// ============================================================
+// Auth
+// ============================================================
 
 class Auth : public QObject
 {
@@ -584,7 +541,6 @@ class Auth : public QObject
         CONSTANT
     )
 
-
 public:
 
     explicit Auth(QObject *parent = nullptr)
@@ -601,33 +557,18 @@ public:
 
     QString savedClientId() const
     {
-        return QSettings()
-            .value(QStringLiteral("clientId"))
-            .toString();
+        return {};
     }
 
 
-    Q_INVOKABLE void login(const QString &id)
+    Q_INVOKABLE void login(const QString &)
     {
-        QSettings settings;
-
-        settings.setValue(
-            QStringLiteral("clientId"),
-            id.trimmed()
-        );
-
         emit tokenChanged();
     }
 
 
     Q_INVOKABLE void logout()
     {
-        QSettings settings;
-
-        settings.remove(
-            QStringLiteral("clientId")
-        );
-
         emit tokenChanged();
     }
 
@@ -639,9 +580,9 @@ signals:
 
 
 
-// =========================================================
-// Main
-// =========================================================
+// ============================================================
+// MAIN
+// ============================================================
 
 int main(int argc, char *argv[])
 {
@@ -690,9 +631,7 @@ int main(int argc, char *argv[])
 
 
     if (engine.rootObjects().isEmpty())
-    {
         return 1;
-    }
 
 
     return app.exec();
