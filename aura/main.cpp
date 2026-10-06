@@ -13,7 +13,6 @@
 #include <algorithm>
 #include <vector>
 #include <complex>
-#include <memory>
 
 #ifdef _WIN32
 
@@ -21,6 +20,7 @@
 #include <mmdeviceapi.h>
 #include <audioclient.h>
 #include <avrt.h>
+#include <ksmedia.h>
 
 #include <winrt/base.h>
 #include <winrt/Windows.Foundation.h>
@@ -45,7 +45,6 @@ class Player : public QObject
     Q_PROPERTY(bool playing READ playing NOTIFY updated)
     Q_PROPERTY(QString title READ title NOTIFY updated)
     Q_PROPERTY(QString artist READ artist NOTIFY updated)
-    Q_PROPERTY(QString artUrl READ artUrl NOTIFY updated)
     Q_PROPERTY(QString trackId READ trackId NOTIFY updated)
     Q_PROPERTY(qint64 length READ length NOTIFY updated)
     Q_PROPERTY(qint64 position READ position NOTIFY updated)
@@ -64,13 +63,10 @@ public:
 #endif
     }
 
-    ~Player() = default;
-
     bool connected() const { return m_connected; }
     bool playing() const { return m_playing; }
     QString title() const { return m_title; }
     QString artist() const { return m_artist; }
-    QString artUrl() const { return m_artUrl; }
     QString trackId() const { return m_trackId; }
     qint64 length() const { return m_length; }
     qint64 position() const { return m_position; }
@@ -125,11 +121,6 @@ public:
 #endif
     }
 
-    Q_INVOKABLE void openUri(const QString &uri)
-    {
-        QDesktopServices::openUrl(QUrl(uri));
-    }
-
 signals:
 
     void updated();
@@ -140,8 +131,6 @@ private:
 
     void initialize()
     {
-        qDebug() << "Aura: Initializing Windows media system...";
-
         try {
 
             m_manager =
@@ -149,10 +138,8 @@ private:
                 GlobalSystemMediaTransportControlsSessionManager::
                 RequestAsync().get();
 
-            if (!m_manager) {
-                emit updated();
+            if (!m_manager)
                 return;
-            }
 
             connect(
                 &m_timer,
@@ -161,31 +148,29 @@ private:
                 &Player::poll
             );
 
-            m_timer.start(250);
+            m_timer.start(150);
 
             poll();
-
         }
         catch (const winrt::hresult_error &e) {
 
             qDebug()
-                << "Aura: WINRT ERROR:"
-                << QString::fromWCharArray(e.message().c_str());
+                << "Aura media error:"
+                << QString::fromWCharArray(
+                       e.message().c_str()
+                   );
 
             qDebug()
                 << "HRESULT:"
                 << Qt::hex
-                << static_cast<unsigned long>(e.code().value);
-
-            emit updated();
-
+                << static_cast<unsigned long>(
+                       e.code().value
+                   );
         }
         catch (...) {
 
             qDebug()
-                << "Aura: Unknown Windows media error.";
-
-            emit updated();
+                << "Aura: media initialization failed.";
         }
     }
 
@@ -193,23 +178,22 @@ private:
     {
         try {
 
-            if (!m_manager) {
-                m_connected = false;
-                emit updated();
+            if (!m_manager)
                 return;
-            }
 
-            auto sessions = m_manager.GetSessions();
+            auto sessions =
+                m_manager.GetSessions();
 
-            const uint32_t count = sessions.Size();
-
-            winrt::Windows::Media::Control::
-                GlobalSystemMediaTransportControlsSession
-                spotifySession{ nullptr };
+            const uint32_t count =
+                sessions.Size();
 
             winrt::Windows::Media::Control::
                 GlobalSystemMediaTransportControlsSession
-                fallbackSession{ nullptr };
+                spotify{ nullptr };
+
+            winrt::Windows::Media::Control::
+                GlobalSystemMediaTransportControlsSession
+                fallback{ nullptr };
 
             for (
                 uint32_t i = 0;
@@ -217,10 +201,11 @@ private:
                 ++i
             ) {
 
-                auto session = sessions.GetAt(i);
+                auto session =
+                    sessions.GetAt(i);
 
-                if (!fallbackSession)
-                    fallbackSession = session;
+                if (!fallback)
+                    fallback = session;
 
                 try {
 
@@ -229,16 +214,18 @@ private:
 
                     QString sourceName =
                         QString::fromStdWString(
-                            std::wstring(source.c_str())
+                            std::wstring(
+                                source.c_str()
+                            )
                         );
 
                     if (
                         sourceName.contains(
-                            QStringLiteral("Spotify"),
+                            "Spotify",
                             Qt::CaseInsensitive
                         )
                     ) {
-                        spotifySession = session;
+                        spotify = session;
                         break;
                     }
 
@@ -246,25 +233,21 @@ private:
                 catch (...) {}
             }
 
-            if (spotifySession)
-                m_session = spotifySession;
+            if (spotify)
+                m_session = spotify;
             else
-                m_session = fallbackSession;
+                m_session = fallback;
 
             if (!m_session) {
 
                 m_connected = false;
                 m_playing = false;
-
                 m_title.clear();
                 m_artist.clear();
-                m_trackId.clear();
-
                 m_position = 0;
                 m_length = 0;
 
                 emit updated();
-
                 return;
             }
 
@@ -293,22 +276,12 @@ private:
             auto playback =
                 m_session.GetPlaybackInfo();
 
-            if (playback) {
-
-                m_playing =
-                    playback.PlaybackStatus() ==
-                    winrt::Windows::Media::Control::
-                    GlobalSystemMediaTransportControlsSessionPlaybackStatus::
-                    Playing;
-            }
-            else {
-                m_playing = false;
-            }
-
-            m_trackId =
-                m_title +
-                QStringLiteral("|") +
-                m_artist;
+            m_playing =
+                playback &&
+                playback.PlaybackStatus() ==
+                winrt::Windows::Media::Control::
+                GlobalSystemMediaTransportControlsSessionPlaybackStatus::
+                Playing;
 
             auto timeline =
                 m_session.GetTimelineProperties();
@@ -319,7 +292,8 @@ private:
             m_length =
                 timeline.EndTime().count() / 10000;
 
-            m_connected = !m_title.isEmpty();
+            m_connected =
+                !m_title.isEmpty();
 
         }
         catch (...) {
@@ -340,10 +314,6 @@ private:
         GlobalSystemMediaTransportControlsSession
         m_session{ nullptr };
 
-#else
-
-    QTimer m_timer;
-
 #endif
 
     bool m_connected = false;
@@ -351,8 +321,6 @@ private:
 
     QString m_title;
     QString m_artist;
-    QString m_artUrl;
-    QString m_trackId;
 
     qint64 m_position = 0;
     qint64 m_length = 0;
@@ -360,27 +328,23 @@ private:
 
 
 // ============================================================
-// REAL AUDIO VISUALIZER
-// Windows WASAPI LOOPBACK + FFT
+// AUDIO VISUALIZER
 // ============================================================
 
 class Viz : public QObject
 {
     Q_OBJECT
 
-    Q_PROPERTY(QVariantList bars READ bars NOTIFY barsChanged)
+    Q_PROPERTY(
+        QVariantList bars
+        READ bars
+        NOTIFY barsChanged
+    )
 
     Q_PROPERTY(
         double gain
         READ gain
         WRITE setGain
-        NOTIFY settingsChanged
-    )
-
-    Q_PROPERTY(
-        double decay
-        READ decay
-        WRITE setDecay
         NOTIFY settingsChanged
     )
 
@@ -398,17 +362,30 @@ class Viz : public QObject
         NOTIFY settingsChanged
     )
 
+    Q_PROPERTY(
+        double smoothing
+        READ smoothing
+        WRITE setSmoothing
+        NOTIFY settingsChanged
+    )
+
+    Q_PROPERTY(
+        double energy
+        READ energy
+        NOTIFY barsChanged
+    )
+
 public:
 
     explicit Viz(QObject *parent = nullptr)
         : QObject(parent)
     {
-        for (int i = 0; i < 64; ++i)
+        for (int i = 0; i < 48; ++i)
             m_bars.append(0.0);
 
 #ifdef _WIN32
         QTimer::singleShot(
-            1200,
+            1300,
             this,
             &Viz::initializeAudio
         );
@@ -421,7 +398,7 @@ public:
             &Viz::update
         );
 
-        m_timer.start(30);
+        m_timer.start(25);
     }
 
     ~Viz()
@@ -443,24 +420,7 @@ public:
 
     void setGain(double value)
     {
-        if (qFuzzyCompare(m_gain, value))
-            return;
-
-        m_gain = value;
-        emit settingsChanged();
-    }
-
-    double decay() const
-    {
-        return m_decay;
-    }
-
-    void setDecay(double value)
-    {
-        if (qFuzzyCompare(m_decay, value))
-            return;
-
-        m_decay = value;
+        m_gain = std::clamp(value, 0.1, 5.0);
         emit settingsChanged();
     }
 
@@ -471,10 +431,9 @@ public:
 
     void setSensitivity(double value)
     {
-        if (qFuzzyCompare(m_sensitivity, value))
-            return;
+        m_sensitivity =
+            std::clamp(value, 0.1, 5.0);
 
-        m_sensitivity = value;
         emit settingsChanged();
     }
 
@@ -485,11 +444,28 @@ public:
 
     void setBassBoost(double value)
     {
-        if (qFuzzyCompare(m_bassBoost, value))
-            return;
+        m_bassBoost =
+            std::clamp(value, 0.0, 4.0);
 
-        m_bassBoost = value;
         emit settingsChanged();
+    }
+
+    double smoothing() const
+    {
+        return m_smoothing;
+    }
+
+    void setSmoothing(double value)
+    {
+        m_smoothing =
+            std::clamp(value, 0.0, 0.95);
+
+        emit settingsChanged();
+    }
+
+    double energy() const
+    {
+        return m_energy;
     }
 
 signals:
@@ -503,127 +479,97 @@ private:
 
     bool initializeAudio()
     {
-        qDebug()
-            << "Aura: Initializing WASAPI visualizer...";
-
         HRESULT hr =
             CoCreateInstance(
                 __uuidof(MMDeviceEnumerator),
                 nullptr,
                 CLSCTX_ALL,
-                IID_PPV_ARGS(&m_deviceEnumerator)
+                IID_PPV_ARGS(
+                    &m_deviceEnumerator
+                )
             );
 
-        if (FAILED(hr)) {
-            qDebug()
-                << "Aura: Failed to create audio enumerator:"
-                << Qt::hex << hr;
+        if (FAILED(hr))
             return false;
-        }
 
         hr =
-            m_deviceEnumerator->GetDefaultAudioEndpoint(
-                eRender,
-                eConsole,
-                &m_device
-            );
+            m_deviceEnumerator
+                ->GetDefaultAudioEndpoint(
+                    eRender,
+                    eConsole,
+                    &m_device
+                );
 
-        if (FAILED(hr)) {
-            qDebug()
-                << "Aura: Failed to get default audio device:"
-                << Qt::hex << hr;
+        if (FAILED(hr))
             return false;
-        }
 
         hr =
             m_device->Activate(
                 __uuidof(IAudioClient),
                 CLSCTX_ALL,
                 nullptr,
-                reinterpret_cast<void **>(&m_audioClient)
+                reinterpret_cast<void **>(
+                    &m_audioClient
+                )
             );
 
-        if (FAILED(hr)) {
-            qDebug()
-                << "Aura: Failed to activate audio client:"
-                << Qt::hex << hr;
+        if (FAILED(hr))
             return false;
-        }
 
         hr =
-            m_audioClient->GetMixFormat(
-                &m_format
-            );
+            m_audioClient
+                ->GetMixFormat(
+                    &m_format
+                );
 
-        if (FAILED(hr)) {
-            qDebug()
-                << "Aura: Failed to get audio format:"
-                << Qt::hex << hr;
+        if (FAILED(hr))
             return false;
-        }
 
-        REFERENCE_TIME bufferDuration =
+        REFERENCE_TIME buffer =
             10000000;
 
         hr =
             m_audioClient->Initialize(
                 AUDCLNT_SHAREMODE_SHARED,
                 AUDCLNT_STREAMFLAGS_LOOPBACK,
-                bufferDuration,
+                buffer,
                 0,
                 m_format,
                 nullptr
             );
 
-        if (FAILED(hr)) {
-            qDebug()
-                << "Aura: WASAPI initialization failed:"
-                << Qt::hex << hr;
+        if (FAILED(hr))
             return false;
-        }
 
         hr =
             m_audioClient->GetService(
                 __uuidof(IAudioCaptureClient),
-                reinterpret_cast<void **>(&m_captureClient)
+                reinterpret_cast<void **>(
+                    &m_captureClient
+                )
             );
 
-        if (FAILED(hr)) {
-            qDebug()
-                << "Aura: Failed to get capture client:"
-                << Qt::hex << hr;
+        if (FAILED(hr))
             return false;
-        }
 
         hr =
             m_audioClient->Start();
 
-        if (FAILED(hr)) {
-            qDebug()
-                << "Aura: Failed to start audio capture:"
-                << Qt::hex << hr;
+        if (FAILED(hr))
             return false;
-        }
 
         m_audioReady = true;
 
         qDebug()
-            << "Aura: Real audio visualizer ready.";
+            << "Aura: WASAPI visualizer active.";
 
         return true;
     }
 
-
     void shutdownAudio()
     {
-        if (m_audioClient) {
+        if (m_audioClient)
             m_audioClient->Stop();
-        }
-
-        if (m_format) {
-            CoTaskMemFree(m_format);
-            m_format = nullptr;
-        }
 
         if (m_captureClient) {
             m_captureClient->Release();
@@ -644,23 +590,79 @@ private:
             m_deviceEnumerator->Release();
             m_deviceEnumerator = nullptr;
         }
+
+        if (m_format) {
+            CoTaskMemFree(m_format);
+            m_format = nullptr;
+        }
     }
 
+    bool formatIsFloat() const
+    {
+        if (!m_format)
+            return false;
+
+        if (
+            m_format->wFormatTag ==
+            WAVE_FORMAT_IEEE_FLOAT
+        ) {
+            return true;
+        }
+
+        if (
+            m_format->wFormatTag ==
+            WAVE_FORMAT_EXTENSIBLE
+        ) {
+
+            auto *ext =
+                reinterpret_cast<
+                    const WAVEFORMATEXTENSIBLE *
+                >(m_format);
+
+            return IsEqualGUID(
+                ext->SubFormat,
+                KSDATAFORMAT_SUBTYPE_IEEE_FLOAT
+            );
+        }
+
+        return false;
+    }
 
     void collectAudio()
     {
-        if (!m_audioReady || !m_captureClient)
+        if (
+            !m_audioReady ||
+            !m_captureClient
+        ) {
             return;
+        }
 
         UINT32 packetLength = 0;
 
-        HRESULT hr =
-            m_captureClient->GetNextPacketSize(
-                &packetLength
+        if (
+            FAILED(
+                m_captureClient
+                    ->GetNextPacketSize(
+                        &packetLength
+                    )
+            )
+        ) {
+            return;
+        }
+
+        const int channels =
+            std::max(
+                1,
+                static_cast<int>(
+                    m_format->nChannels
+                )
             );
 
-        if (FAILED(hr))
-            return;
+        const bool isFloat =
+            formatIsFloat();
+
+        const int bits =
+            m_format->wBitsPerSample;
 
         while (packetLength > 0) {
 
@@ -668,7 +670,7 @@ private:
             UINT32 frames = 0;
             DWORD flags = 0;
 
-            hr =
+            HRESULT hr =
                 m_captureClient->GetBuffer(
                     &data,
                     &frames,
@@ -680,99 +682,10 @@ private:
             if (FAILED(hr))
                 break;
 
-
-            const int channels =
-                std::max(
-                    1,
-                    static_cast<int>(
-                        m_format->nChannels
-                    )
-                );
-
-
-            if (!(flags & AUDCLNT_BUFFERFLAGS_SILENT)) {
-
-                if (
-                    m_format->wFormatTag ==
-                    WAVE_FORMAT_IEEE_FLOAT
-                ) {
-
-                    const float *samples =
-                        reinterpret_cast<const float *>(
-                            data
-                        );
-
-
-                    for (
-                        UINT32 i = 0;
-                        i < frames;
-                        ++i
-                    ) {
-
-                        double sum = 0.0;
-
-                        for (
-                            int c = 0;
-                            c < channels;
-                            ++c
-                        ) {
-                            sum +=
-                                samples[
-                                    i * channels + c
-                                ];
-                        }
-
-                        float mono =
-                            static_cast<float>(
-                                sum / channels
-                            );
-
-                        m_samples.push_back(
-                            mono
-                        );
-                    }
-                }
-                else {
-
-                    const int16_t *samples =
-                        reinterpret_cast<const int16_t *>(
-                            data
-                        );
-
-
-                    for (
-                        UINT32 i = 0;
-                        i < frames;
-                        ++i
-                    ) {
-
-                        double sum = 0.0;
-
-                        for (
-                            int c = 0;
-                            c < channels;
-                            ++c
-                        ) {
-
-                            sum +=
-                                samples[
-                                    i * channels + c
-                                ] /
-                                32768.0;
-                        }
-
-                        float mono =
-                            static_cast<float>(
-                                sum / channels
-                            );
-
-                        m_samples.push_back(
-                            mono
-                        );
-                    }
-                }
-            }
-            else {
+            if (
+                flags &
+                AUDCLNT_BUFFERFLAGS_SILENT
+            ) {
 
                 for (
                     UINT32 i = 0;
@@ -781,42 +694,148 @@ private:
                 ) {
                     m_samples.push_back(0.0f);
                 }
+
+            }
+            else if (isFloat) {
+
+                const float *samples =
+                    reinterpret_cast<
+                        const float *
+                    >(data);
+
+                for (
+                    UINT32 i = 0;
+                    i < frames;
+                    ++i
+                ) {
+
+                    double sum = 0.0;
+
+                    for (
+                        int c = 0;
+                        c < channels;
+                        ++c
+                    ) {
+                        sum +=
+                            samples[
+                                i * channels + c
+                            ];
+                    }
+
+                    m_samples.push_back(
+                        static_cast<float>(
+                            sum / channels
+                        )
+                    );
+                }
+
+            }
+            else if (bits == 16) {
+
+                const int16_t *samples =
+                    reinterpret_cast<
+                        const int16_t *
+                    >(data);
+
+                for (
+                    UINT32 i = 0;
+                    i < frames;
+                    ++i
+                ) {
+
+                    double sum = 0;
+
+                    for (
+                        int c = 0;
+                        c < channels;
+                        ++c
+                    ) {
+                        sum +=
+                            samples[
+                                i * channels + c
+                            ] /
+                            32768.0;
+                    }
+
+                    m_samples.push_back(
+                        static_cast<float>(
+                            sum / channels
+                        )
+                    );
+                }
+
+            }
+            else {
+
+                const int32_t *samples =
+                    reinterpret_cast<
+                        const int32_t *
+                    >(data);
+
+                for (
+                    UINT32 i = 0;
+                    i < frames;
+                    ++i
+                ) {
+
+                    double sum = 0;
+
+                    for (
+                        int c = 0;
+                        c < channels;
+                        ++c
+                    ) {
+                        sum +=
+                            samples[
+                                i * channels + c
+                            ] /
+                            2147483648.0;
+                    }
+
+                    m_samples.push_back(
+                        static_cast<float>(
+                            sum / channels
+                        )
+                    );
+                }
             }
 
+            m_captureClient
+                ->ReleaseBuffer(frames);
 
-            m_captureClient->ReleaseBuffer(
-                frames
-            );
-
-
-            hr =
-                m_captureClient->GetNextPacketSize(
-                    &packetLength
-                );
-
-            if (FAILED(hr))
+            if (
+                FAILED(
+                    m_captureClient
+                        ->GetNextPacketSize(
+                            &packetLength
+                        )
+                )
+            ) {
                 break;
+            }
         }
 
+        constexpr size_t maxSamples =
+            8192;
 
-        const size_t maximumSamples =
-            4096;
-
-
-        if (m_samples.size() > maximumSamples) {
+        if (
+            m_samples.size() >
+            maxSamples
+        ) {
 
             m_samples.erase(
                 m_samples.begin(),
                 m_samples.end() -
-                maximumSamples
+                maxSamples
             );
         }
     }
 
-
     void calculateFFT()
     {
         constexpr int N = 2048;
+        constexpr double PI =
+            3.14159265358979323846;
 
         if (
             m_samples.size() <
@@ -825,50 +844,31 @@ private:
             return;
         }
 
-
-        std::vector<double> magnitudes(
-            N / 2,
-            0.0
-        );
-
-
         std::vector<
             std::complex<double>
         > data(N);
 
-
         const size_t start =
             m_samples.size() - N;
 
-
         for (int i = 0; i < N; ++i) {
 
-            double sample =
-                m_samples[
-                    start + i
-                ];
-
-
-            // Hann window
-            double window =
+            const double window =
                 0.5 *
                 (
                     1.0 -
                     std::cos(
                         2.0 *
-                        M_PI *
+                        PI *
                         i /
                         (N - 1)
                     )
                 );
 
-
             data[i] =
-                sample * window;
+                m_samples[start + i] *
+                window;
         }
-
-
-        // Cooley-Tukey FFT
 
         for (
             int i = 1,
@@ -877,30 +877,21 @@ private:
             ++i
         ) {
 
-            int bit =
-                N >> 1;
+            int bit = N >> 1;
 
-
-            for (
-                ;
-                j & bit;
-                bit >>= 1
-            ) {
+            while (j & bit) {
                 j ^= bit;
+                bit >>= 1;
             }
-
 
             j ^= bit;
 
-
-            if (i < j) {
+            if (i < j)
                 std::swap(
                     data[i],
                     data[j]
                 );
-            }
         }
-
 
         for (
             int len = 2;
@@ -908,17 +899,16 @@ private:
             len <<= 1
         ) {
 
-            double angle =
+            const double angle =
                 -2.0 *
-                M_PI /
+                PI /
                 len;
 
-
-            std::complex<double> wlen(
-                std::cos(angle),
-                std::sin(angle)
-            );
-
+            const std::complex<double>
+                wlen(
+                    std::cos(angle),
+                    std::sin(angle)
+                );
 
             for (
                 int i = 0;
@@ -931,81 +921,73 @@ private:
                     0.0
                 );
 
-
                 for (
                     int j = 0;
                     j < len / 2;
                     ++j
                 ) {
 
-                    auto u =
+                    const auto u =
                         data[i + j];
 
-
-                    auto v =
+                    const auto v =
                         data[
-                            i + j + len / 2
+                            i +
+                            j +
+                            len / 2
                         ] * w;
-
 
                     data[i + j] =
                         u + v;
 
-
                     data[
-                        i + j + len / 2
+                        i +
+                        j +
+                        len / 2
                     ] =
                         u - v;
-
 
                     w *= wlen;
                 }
             }
         }
 
-
-        for (
-            int i = 0;
-            i < N / 2;
-            ++i
-        ) {
-
-            magnitudes[i] =
-                std::abs(
-                    data[i]
-                ) /
-                static_cast<double>(N);
-        }
-
-
         const double sampleRate =
             m_format
-                ? static_cast<double>(
-                    m_format->nSamplesPerSec
-                )
-                : 48000.0;
+            ? static_cast<double>(
+                  m_format->nSamplesPerSec
+              )
+            : 48000.0;
 
+        double totalEnergy = 0.0;
 
-        for (int bar = 0; bar < 64; ++bar) {
+        for (
+            int bar = 0;
+            bar < 48;
+            ++bar
+        ) {
 
-            // Logarithmic frequency scale.
-            double lowFreq =
-                35.0 *
+            const double x0 =
+                static_cast<double>(bar) /
+                48.0;
+
+            const double x1 =
+                static_cast<double>(bar + 1) /
+                48.0;
+
+            const double lowFreq =
+                30.0 *
                 std::pow(
-                    10000.0 / 35.0,
-                    static_cast<double>(bar) /
-                    64.0
+                    16000.0 / 30.0,
+                    x0
                 );
 
-
-            double highFreq =
-                35.0 *
+            const double highFreq =
+                30.0 *
                 std::pow(
-                    10000.0 / 35.0,
-                    static_cast<double>(bar + 1) /
-                    64.0
+                    16000.0 / 30.0,
+                    x1
                 );
-
 
             int lowBin =
                 std::max(
@@ -1017,7 +999,6 @@ private:
                     )
                 );
 
-
             int highBin =
                 std::min(
                     N / 2 - 1,
@@ -1028,15 +1009,14 @@ private:
                     )
                 );
 
-
-            if (highBin <= lowBin)
-                highBin = lowBin + 1;
-
+            highBin =
+                std::max(
+                    highBin,
+                    lowBin + 1
+                );
 
             double sum = 0.0;
-
             int amount = 0;
-
 
             for (
                 int b = lowBin;
@@ -1044,51 +1024,39 @@ private:
                 ++b
             ) {
 
-                sum += magnitudes[b];
+                sum +=
+                    std::abs(data[b]);
 
                 ++amount;
             }
 
-
             double magnitude =
-                amount > 0
+                amount
                 ? sum / amount
                 : 0.0;
 
-
-            // Convert to something visually useful.
             double value =
-                std::log10(
-                    1.0 +
+                std::log1p(
                     magnitude *
-                    900.0
+                    1800.0
                 );
 
-
             value *=
-                m_sensitivity *
-                m_gain;
+                m_gain *
+                m_sensitivity;
 
+            if (bar < 10) {
 
-            // Bass boost.
-            double bassFactor =
-                1.0;
+                const double bass =
+                    1.0 -
+                    static_cast<double>(bar) /
+                    10.0;
 
-
-            if (bar < 14) {
-
-                bassFactor +=
+                value *=
+                    1.0 +
                     m_bassBoost *
-                    (
-                        1.0 -
-                        static_cast<double>(bar) /
-                        14.0
-                    );
+                    bass;
             }
-
-
-            value *= bassFactor;
-
 
             value =
                 std::clamp(
@@ -1097,48 +1065,42 @@ private:
                     1.0
                 );
 
+            totalEnergy += value;
 
-            double old =
+            const double old =
                 m_bars[bar].toDouble();
 
+            const double attack =
+                0.72;
 
-            double smoothing =
-                std::clamp(
-                    m_decay,
-                    0.0,
-                    0.99
-                );
-
-
-            // Rise quickly, fall according to decay.
-            double result;
+            const double release =
+                m_smoothing;
 
             if (value > old) {
 
-                result =
-                    old * 0.25 +
-                    value * 0.75;
+                m_bars[bar] =
+                    old * 0.18 +
+                    value * attack;
 
             }
             else {
 
-                result =
-                    old * smoothing +
-                    value * (1.0 - smoothing);
+                m_bars[bar] =
+                    old * release +
+                    value *
+                    (1.0 - release);
             }
-
-
-            m_bars[bar] =
-                std::clamp(
-                    result,
-                    0.0,
-                    1.0
-                );
         }
+
+        m_energy =
+            std::clamp(
+                totalEnergy / 48.0,
+                0.0,
+                1.0
+            );
     }
 
 #endif
-
 
     void update()
     {
@@ -1147,35 +1109,35 @@ private:
         if (m_audioReady) {
 
             collectAudio();
-
             calculateFFT();
+
         }
         else {
 
-            // Very subtle fallback animation while audio
-            // capture is starting.
-            m_phase += 0.08;
+            // Only used while WASAPI is starting.
+            m_phase += 0.16;
 
-            for (int i = 0; i < 64; ++i) {
+            for (
+                int i = 0;
+                i < 48;
+                ++i
+            ) {
 
-                double x =
-                    static_cast<double>(i) / 64.0;
-
-                double target =
+                const double wave =
                     (
                         std::sin(
-                            m_phase * 1.7 +
-                            x * 12.0
+                            m_phase * 2.0 +
+                            i * 0.55
                         ) + 1.0
-                    ) * 0.12;
-
-                double old =
-                    m_bars[i].toDouble();
+                    ) * 0.18;
 
                 m_bars[i] =
-                    old * 0.92 +
-                    target * 0.08;
+                    m_bars[i].toDouble() *
+                    0.75 +
+                    wave * 0.25;
             }
+
+            m_energy = 0.25;
         }
 
 #endif
@@ -1183,49 +1145,46 @@ private:
         emit barsChanged();
     }
 
-
     QTimer m_timer;
 
     QVariantList m_bars;
 
     double m_phase = 0.0;
+    double m_energy = 0.0;
 
-    double m_gain = 1.5;
-
-    double m_decay = 0.82;
-
-    double m_sensitivity = 1.5;
-
-    double m_bassBoost = 0.7;
-
+    double m_gain = 2.3;
+    double m_sensitivity = 2.0;
+    double m_bassBoost = 1.8;
+    double m_smoothing = 0.78;
 
 #ifdef _WIN32
 
-    IMMDeviceEnumerator *m_deviceEnumerator =
-        nullptr;
+    IMMDeviceEnumerator *
+        m_deviceEnumerator = nullptr;
 
-    IMMDevice *m_device =
-        nullptr;
+    IMMDevice *
+        m_device = nullptr;
 
-    IAudioClient *m_audioClient =
-        nullptr;
+    IAudioClient *
+        m_audioClient = nullptr;
 
-    IAudioCaptureClient *m_captureClient =
-        nullptr;
+    IAudioCaptureClient *
+        m_captureClient = nullptr;
 
-    WAVEFORMATEX *m_format =
-        nullptr;
+    WAVEFORMATEX *
+        m_format = nullptr;
 
     bool m_audioReady = false;
 
-    std::vector<float> m_samples;
+    std::vector<float>
+        m_samples;
 
 #endif
 };
 
 
 // ============================================================
-// AUTH
+// AUTH PLACEHOLDER
 // ============================================================
 
 class Auth : public QObject
@@ -1238,12 +1197,6 @@ class Auth : public QObject
         NOTIFY tokenChanged
     )
 
-    Q_PROPERTY(
-        QString savedClientId
-        READ savedClientId
-        CONSTANT
-    )
-
 public:
 
     explicit Auth(QObject *parent = nullptr)
@@ -1254,23 +1207,6 @@ public:
     QString token() const
     {
         return {};
-    }
-
-    QString savedClientId() const
-    {
-        return {};
-    }
-
-    Q_INVOKABLE void login(
-        const QString &
-    )
-    {
-        emit tokenChanged();
-    }
-
-    Q_INVOKABLE void logout()
-    {
-        emit tokenChanged();
     }
 
 signals:
@@ -1294,39 +1230,37 @@ int main(
     );
 
     app.setOrganizationName(
-        QStringLiteral("Aura")
+        "Aura"
     );
 
     app.setApplicationName(
-        QStringLiteral("Aura")
+        "Aura"
     );
 
     Player player;
-
     Viz viz;
-
     Auth auth;
 
     QQmlApplicationEngine engine;
 
     engine.rootContext()->setContextProperty(
-        QStringLiteral("player"),
+        "player",
         &player
     );
 
     engine.rootContext()->setContextProperty(
-        QStringLiteral("viz"),
+        "viz",
         &viz
     );
 
     engine.rootContext()->setContextProperty(
-        QStringLiteral("auth"),
+        "auth",
         &auth
     );
 
     engine.loadFromModule(
-        QStringLiteral("Aura"),
-        QStringLiteral("Main")
+        "Aura",
+        "Main"
     );
 
     if (
