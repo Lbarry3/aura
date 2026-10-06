@@ -3,45 +3,48 @@ name: Build Windows portable release
 on:
   workflow_dispatch:
   push:
-    tags: ['v*']
+    tags:
+      - 'v*'
 
 jobs:
   build:
     runs-on: windows-2022
 
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Check project files
+      - name: Show repository structure
         shell: pwsh
         run: |
-          Write-Host "Current directory:"
+          Write-Host "Working directory:"
           Get-Location
 
           Write-Host ""
-          Write-Host "Project files:"
+          Write-Host "Repository contents:"
           Get-ChildItem -Force
 
           Write-Host ""
-          Write-Host "Checking required files:"
+          Write-Host "Checking required files..."
 
-          if (-not (Test-Path ".\CMakeLists.txt")) {
-            Write-Error "CMakeLists.txt was not found in the repository root."
-            exit 1
+          if (!(Test-Path ".\CMakeLists.txt")) {
+              Write-Error "CMakeLists.txt NOT FOUND"
+              exit 1
           }
 
-          if (-not (Test-Path ".\main.cpp")) {
-            Write-Error "main.cpp was not found in the repository root."
-            exit 1
+          if (!(Test-Path ".\main.cpp")) {
+              Write-Error "main.cpp NOT FOUND"
+              exit 1
           }
 
-          if (-not (Test-Path ".\Main.qml")) {
-            Write-Error "Main.qml was not found in the repository root."
-            exit 1
+          if (!(Test-Path ".\Main.qml")) {
+              Write-Error "Main.qml NOT FOUND"
+              exit 1
           }
 
-          Write-Host "All required files found."
+          Write-Host "CMakeLists.txt found"
+          Write-Host "main.cpp found"
+          Write-Host "Main.qml found"
 
       - name: Install Qt
         uses: jurplel/install-qt-action@v4
@@ -54,29 +57,50 @@ jobs:
           cache: true
 
       - name: Configure CMake
-        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+        shell: pwsh
+        run: |
+          cmake `
+            -S . `
+            -B build `
+            -G "Visual Studio 17 2022" `
+            -A x64
 
-      - name: Build
-        run: cmake --build build --config Release
+      - name: Build Aura
+        shell: pwsh
+        run: |
+          cmake `
+            --build build `
+            --config Release `
+            --parallel
+
+      - name: Check executable
+        shell: pwsh
+        run: |
+          if (!(Test-Path ".\build\Release\aura.exe")) {
+              Write-Error "Aura.exe was not created."
+              Write-Host ""
+              Write-Host "Build directory:"
+              Get-ChildItem -Recurse .\build
+              exit 1
+          }
+
+          Write-Host "Aura executable successfully created."
 
       - name: Deploy Qt
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist
 
-          if (-not (Test-Path ".\build\Release\aura.exe")) {
-            Write-Error "aura.exe was not created."
-            exit 1
-          }
-
-          Copy-Item ".\build\Release\aura.exe" ".\dist\Aura.exe"
+          Copy-Item `
+            ".\build\Release\aura.exe" `
+            ".\dist\Aura.exe"
 
           windeployqt `
             --release `
             --qmldir "." `
             ".\dist\Aura.exe"
 
-      - name: Zip portable app
+      - name: Create portable ZIP
         shell: pwsh
         run: |
           Compress-Archive `
@@ -84,7 +108,7 @@ jobs:
             -DestinationPath ".\Aura-Windows-x64.zip" `
             -Force
 
-      - name: Upload portable app
+      - name: Upload portable application
         uses: actions/upload-artifact@v4
         with:
           name: Aura-Windows-x64
