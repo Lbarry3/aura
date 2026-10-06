@@ -18,10 +18,30 @@ jobs:
         run: |
           Write-Host "Current directory:"
           Get-Location
-          Write-Host "Files:"
+
+          Write-Host ""
+          Write-Host "Project files:"
           Get-ChildItem -Force
-          Write-Host "CMakeLists.txt:"
-          Test-Path .\CMakeLists.txt
+
+          Write-Host ""
+          Write-Host "Checking required files:"
+
+          if (-not (Test-Path ".\CMakeLists.txt")) {
+            Write-Error "CMakeLists.txt was not found in the repository root."
+            exit 1
+          }
+
+          if (-not (Test-Path ".\main.cpp")) {
+            Write-Error "main.cpp was not found in the repository root."
+            exit 1
+          }
+
+          if (-not (Test-Path ".\Main.qml")) {
+            Write-Error "Main.qml was not found in the repository root."
+            exit 1
+          }
+
+          Write-Host "All required files found."
 
       - name: Install Qt
         uses: jurplel/install-qt-action@v4
@@ -30,7 +50,7 @@ jobs:
           host: windows
           target: desktop
           arch: win64_msvc2022_64
-          modules: qtmultimedia
+          modules: qtquick
           cache: true
 
       - name: Configure CMake
@@ -43,15 +63,28 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist
-          Copy-Item .\build\Release\aura.exe .\dist\Aura.exe
-          windeployqt --release --qmldir . .\dist\Aura.exe
+
+          if (-not (Test-Path ".\build\Release\aura.exe")) {
+            Write-Error "aura.exe was not created."
+            exit 1
+          }
+
+          Copy-Item ".\build\Release\aura.exe" ".\dist\Aura.exe"
+
+          windeployqt `
+            --release `
+            --qmldir "." `
+            ".\dist\Aura.exe"
 
       - name: Zip portable app
         shell: pwsh
         run: |
-          Compress-Archive -Path .\dist\* -DestinationPath .\Aura-Windows-x64.zip
+          Compress-Archive `
+            -Path ".\dist\*" `
+            -DestinationPath ".\Aura-Windows-x64.zip" `
+            -Force
 
-      - name: Upload artifact
+      - name: Upload portable app
         uses: actions/upload-artifact@v4
         with:
           name: Aura-Windows-x64
