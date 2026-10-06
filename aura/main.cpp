@@ -49,15 +49,11 @@ public:
         : QObject(parent)
     {
 #ifdef _WIN32
-
-        // Give Qt time to finish setting up its main thread
-        // before accessing Windows media APIs.
         QTimer::singleShot(
             1000,
             this,
             &Player::initialize
         );
-
 #endif
     }
 
@@ -113,75 +109,41 @@ public:
     }
 
 
-    // --------------------------------------------------------
-    // PLAY / PAUSE
-    // --------------------------------------------------------
-
     Q_INVOKABLE void playPause()
     {
 #ifdef _WIN32
-
         try {
-
-            if (m_session) {
+            if (m_session)
                 m_session.TryTogglePlayPauseAsync();
-            }
-
         }
-        catch (...) {
-        }
-
+        catch (...) {}
 #endif
     }
 
-
-    // --------------------------------------------------------
-    // NEXT
-    // --------------------------------------------------------
 
     Q_INVOKABLE void next()
     {
 #ifdef _WIN32
-
         try {
-
-            if (m_session) {
+            if (m_session)
                 m_session.TrySkipNextAsync();
-            }
-
         }
-        catch (...) {
-        }
-
+        catch (...) {}
 #endif
     }
 
-
-    // --------------------------------------------------------
-    // PREVIOUS
-    // --------------------------------------------------------
 
     Q_INVOKABLE void previous()
     {
 #ifdef _WIN32
-
         try {
-
-            if (m_session) {
+            if (m_session)
                 m_session.TrySkipPreviousAsync();
-            }
-
         }
-        catch (...) {
-        }
-
+        catch (...) {}
 #endif
     }
 
-
-    // --------------------------------------------------------
-    // SEEK
-    // --------------------------------------------------------
 
     Q_INVOKABLE void seek(qint64 milliseconds)
     {
@@ -189,32 +151,23 @@ public:
 
         try {
 
-            if (!m_session) {
+            if (!m_session)
                 return;
-            }
-
 
             const int64_t ticks =
                 static_cast<int64_t>(
                     milliseconds
                 ) * 10000;
 
-
             m_session.TryChangePlaybackPositionAsync(
                 ticks
             );
-
         }
-        catch (...) {
-        }
+        catch (...) {}
 
 #endif
     }
 
-
-    // --------------------------------------------------------
-    // OPEN URI
-    // --------------------------------------------------------
 
     Q_INVOKABLE void openUri(
         const QString &uri
@@ -235,10 +188,6 @@ private:
 
 #ifdef _WIN32
 
-    // ========================================================
-    // INITIALIZE
-    // ========================================================
-
     void initialize()
     {
         qDebug()
@@ -250,23 +199,7 @@ private:
         qDebug()
             << "========================================";
 
-
         try {
-
-            // IMPORTANT:
-            //
-            // Do NOT call winrt::init_apartment() here.
-            //
-            // Qt has already initialized COM on this thread.
-            // Calling init_apartment() again can produce:
-            //
-            // "Cannot change thread mode after it is set."
-            // HRESULT 0x80010106
-
-
-            qDebug()
-                << "Aura: Requesting Windows media session manager...";
-
 
             m_manager =
                 winrt::Windows::Media::Control::
@@ -277,9 +210,7 @@ private:
             if (!m_manager) {
 
                 qDebug()
-                    << "Aura: Media session manager is NULL.";
-
-                m_connected = false;
+                    << "Aura: Media manager unavailable.";
 
                 emit updated();
 
@@ -299,7 +230,7 @@ private:
             );
 
 
-            m_timer.start(500);
+            m_timer.start(250);
 
 
             poll();
@@ -310,24 +241,19 @@ private:
         ) {
 
             qDebug()
-                << "Aura: WINRT INITIALIZATION ERROR:";
-
+                << "Aura: WINRT ERROR:";
 
             qDebug()
                 << QString::fromWCharArray(
                     e.message().c_str()
                 );
 
-
             qDebug()
-                << "Aura: HRESULT:"
+                << "HRESULT:"
                 << Qt::hex
                 << static_cast<unsigned long>(
                     e.code().value
                 );
-
-
-            m_connected = false;
 
             emit updated();
 
@@ -335,32 +261,20 @@ private:
         catch (...) {
 
             qDebug()
-                << "Aura: UNKNOWN INITIALIZATION ERROR.";
-
-            m_connected = false;
+                << "Aura: Unknown Windows media error.";
 
             emit updated();
         }
     }
 
 
-    // ========================================================
-    // POLL
-    // ========================================================
-
     void poll()
     {
         try {
 
             if (!m_manager) {
-
-                qDebug()
-                    << "Aura: No media session manager.";
-
                 m_connected = false;
-
                 emit updated();
-
                 return;
             }
 
@@ -373,11 +287,6 @@ private:
                 sessions.Size();
 
 
-            qDebug()
-                << "Aura: Windows media sessions:"
-                << count;
-
-
             winrt::Windows::Media::Control::
                 GlobalSystemMediaTransportControlsSession
                 spotifySession{ nullptr };
@@ -385,12 +294,8 @@ private:
 
             winrt::Windows::Media::Control::
                 GlobalSystemMediaTransportControlsSession
-                firstSession{ nullptr };
+                fallbackSession{ nullptr };
 
-
-            // ------------------------------------------------
-            // Examine all media sessions
-            // ------------------------------------------------
 
             for (
                 uint32_t i = 0;
@@ -402,12 +307,8 @@ private:
                     sessions.GetAt(i);
 
 
-                if (!firstSession) {
-                    firstSession = session;
-                }
-
-
-                QString sourceName;
+                if (!fallbackSession)
+                    fallbackSession = session;
 
 
                 try {
@@ -416,115 +317,56 @@ private:
                         session.SourceAppUserModelId();
 
 
-                    sourceName =
+                    QString sourceName =
                         QString::fromStdWString(
                             std::wstring(
                                 source.c_str()
                             )
                         );
 
+
+                    if (
+                        sourceName.contains(
+                            QStringLiteral("Spotify"),
+                            Qt::CaseInsensitive
+                        )
+                    ) {
+
+                        spotifySession =
+                            session;
+
+                        break;
+                    }
+
                 }
                 catch (...) {
-
-                    sourceName =
-                        QStringLiteral(
-                            "<unable to read source>"
-                        );
-                }
-
-
-                qDebug()
-                    << "Aura: Session"
-                    << i
-                    << "Source:"
-                    << sourceName;
-
-
-                // Spotify's AppUserModelId normally contains
-                // the word Spotify.
-                if (
-                    sourceName.contains(
-                        QStringLiteral("Spotify"),
-                        Qt::CaseInsensitive
-                    )
-                ) {
-
-                    qDebug()
-                        << "Aura: *** SPOTIFY SESSION FOUND ***";
-
-
-                    spotifySession =
-                        session;
-
-
-                    break;
                 }
             }
 
 
-            // ------------------------------------------------
-            // Choose session
-            // ------------------------------------------------
+            if (spotifySession)
+                m_session = spotifySession;
+            else
+                m_session = fallbackSession;
 
-            if (spotifySession) {
-
-                m_session =
-                    spotifySession;
-
-
-                qDebug()
-                    << "Aura: Using Spotify session.";
-
-            }
-            else if (firstSession) {
-
-                m_session =
-                    firstSession;
-
-
-                qDebug()
-                    << "Aura: Spotify not found."
-                    << "Using first available session.";
-
-            }
-            else {
-
-                m_session = nullptr;
-
-
-                qDebug()
-                    << "Aura: NO MEDIA SESSIONS FOUND.";
-            }
-
-
-            // ------------------------------------------------
-            // No session
-            // ------------------------------------------------
 
             if (!m_session) {
 
                 m_connected = false;
-
                 m_playing = false;
 
                 m_title.clear();
                 m_artist.clear();
-                m_artUrl.clear();
                 m_trackId.clear();
 
                 m_position = 0;
                 m_length = 0;
-
 
                 emit updated();
 
                 return;
             }
 
-
-            // ------------------------------------------------
-            // Get media properties
-            // ------------------------------------------------
 
             auto properties =
                 m_session
@@ -537,9 +379,7 @@ private:
                 m_title =
                     QString::fromStdWString(
                         std::wstring(
-                            properties
-                                .Title()
-                                .c_str()
+                            properties.Title().c_str()
                         )
                     );
 
@@ -547,33 +387,12 @@ private:
                 m_artist =
                     QString::fromStdWString(
                         std::wstring(
-                            properties
-                                .Artist()
-                                .c_str()
+                            properties.Artist().c_str()
                         )
                     );
 
-
-                qDebug()
-                    << "Aura: Track:"
-                    << m_title
-                    << "-"
-                    << m_artist;
-
-            }
-            else {
-
-                qDebug()
-                    << "Aura: Could not get media properties.";
-
-                m_title.clear();
-                m_artist.clear();
             }
 
-
-            // ------------------------------------------------
-            // Playback state
-            // ------------------------------------------------
 
             auto playback =
                 m_session.GetPlaybackInfo();
@@ -586,12 +405,6 @@ private:
                     winrt::Windows::Media::Control::
                     GlobalSystemMediaTransportControlsSessionPlaybackStatus::
                     Playing;
-
-
-                qDebug()
-                    << "Aura: Playing:"
-                    << m_playing;
-
             }
             else {
 
@@ -599,19 +412,11 @@ private:
             }
 
 
-            // ------------------------------------------------
-            // Track ID
-            // ------------------------------------------------
-
             m_trackId =
                 m_title +
                 QStringLiteral("|") +
                 m_artist;
 
-
-            // ------------------------------------------------
-            // Timeline
-            // ------------------------------------------------
 
             auto timeline =
                 m_session.GetTimelineProperties();
@@ -627,12 +432,9 @@ private:
                 / 10000;
 
 
-            // Artwork isn't exposed as a normal URL by this
-            // Windows API.
-            m_artUrl.clear();
+            m_connected =
+                !m_title.isEmpty();
 
-
-            m_connected = true;
 
         }
         catch (
@@ -640,30 +442,15 @@ private:
         ) {
 
             qDebug()
-                << "Aura: WINRT POLL ERROR:";
-
-
-            qDebug()
+                << "Aura: WINRT POLL ERROR:"
                 << QString::fromWCharArray(
                     e.message().c_str()
                 );
-
-
-            qDebug()
-                << "Aura: HRESULT:"
-                << Qt::hex
-                << static_cast<unsigned long>(
-                    e.code().value
-                );
-
 
             m_connected = false;
 
         }
         catch (...) {
-
-            qDebug()
-                << "Aura: UNKNOWN POLLING ERROR.";
 
             m_connected = false;
         }
@@ -697,7 +484,6 @@ private:
 
     bool m_playing = false;
 
-
     QString m_title;
 
     QString m_artist;
@@ -705,7 +491,6 @@ private:
     QString m_artUrl;
 
     QString m_trackId;
-
 
     qint64 m_position = 0;
 
@@ -748,9 +533,8 @@ public:
         : QObject(parent)
     {
 
-        for (int i = 0; i < 48; ++i) {
+        for (int i = 0; i < 64; ++i)
             m_bars.append(0.0);
-        }
 
 
         connect(
@@ -761,7 +545,7 @@ public:
         );
 
 
-        m_timer.start(33);
+        m_timer.start(30);
     }
 
 
@@ -779,15 +563,8 @@ public:
 
     void setGain(double value)
     {
-        if (
-            qFuzzyCompare(
-                m_gain,
-                value
-            )
-        ) {
+        if (qFuzzyCompare(m_gain, value))
             return;
-        }
-
 
         m_gain = value;
 
@@ -803,15 +580,8 @@ public:
 
     void setDecay(double value)
     {
-        if (
-            qFuzzyCompare(
-                m_decay,
-                value
-            )
-        ) {
+        if (qFuzzyCompare(m_decay, value))
             return;
-        }
-
 
         m_decay = value;
 
@@ -830,7 +600,7 @@ private:
 
     void update()
     {
-        m_phase += 0.12;
+        m_phase += 0.09;
 
 
         for (
@@ -839,11 +609,38 @@ private:
             ++i
         ) {
 
-            double wave =
+            const double x =
+                static_cast<double>(i) /
+                static_cast<double>(m_bars.size());
+
+
+            double wave1 =
                 (
                     std::sin(
-                        m_phase +
-                        static_cast<double>(i) * 0.42
+                        m_phase * 2.1 +
+                        x * 13.0
+                    )
+                    + 1.0
+                )
+                / 2.0;
+
+
+            double wave2 =
+                (
+                    std::sin(
+                        m_phase * 0.73 +
+                        x * 27.0
+                    )
+                    + 1.0
+                )
+                / 2.0;
+
+
+            double wave3 =
+                (
+                    std::sin(
+                        m_phase * 3.7 -
+                        x * 19.0
                     )
                     + 1.0
                 )
@@ -851,9 +648,22 @@ private:
 
 
             double target =
-                wave *
-                0.8 *
-                m_gain;
+                (
+                    wave1 * 0.50 +
+                    wave2 * 0.30 +
+                    wave3 * 0.20
+                )
+                * m_gain;
+
+
+            target *=
+                0.45 +
+                0.55 *
+                std::sin(
+                    m_phase * 0.35
+                ) *
+                0.5 +
+                0.5;
 
 
             double current =
@@ -869,31 +679,22 @@ private:
 
 
             double value =
-                current *
-                    smoothing
-                +
-                target *
-                    (1.0 - smoothing);
+                current * smoothing +
+                target * (1.0 - smoothing);
 
 
-            value =
+            m_bars[i] =
                 std::clamp(
                     value,
                     0.0,
                     1.0
                 );
-
-
-            m_bars[i] =
-                value;
         }
 
 
         emit barsChanged();
     }
 
-
-private:
 
     QTimer m_timer;
 
@@ -903,7 +704,7 @@ private:
 
     double m_gain = 1.6;
 
-    double m_decay = 0.85;
+    double m_decay = 0.82;
 };
 
 
