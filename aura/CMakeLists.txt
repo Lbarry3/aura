@@ -59,7 +59,3 @@ endif()
 set_target_properties(aura PROPERTIES
     WIN32_EXECUTABLE TRUE
 )
-
-install(TARGETS aura
-    RUNTIME DESTINATION .
-)
