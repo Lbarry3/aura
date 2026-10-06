@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 
 project(Aura
-    VERSION 1.0
+    VERSION 1.1
     LANGUAGES CXX
 )
 
@@ -39,12 +39,14 @@ target_link_libraries(aura
         Qt6::Network
 )
 
-if(WIN32)
+# Qt keywords (signals/slots/emit) clash with some Windows headers.
+target_compile_definitions(aura PRIVATE QT_NO_KEYWORDS)
 
+if(WIN32)
     target_link_libraries(aura
         PRIVATE
-            windowsapp
-            avrt
+            windowsapp   # C++/WinRT (media session)
+            ole32        # WASAPI / COM
     )
 
     target_compile_definitions(aura
@@ -54,6 +56,9 @@ if(WIN32)
             _WIN32_WINNT=0x0A00
     )
 
+    if(MSVC)
+        target_compile_options(aura PRIVATE /EHsc /permissive- /utf-8 /Zc:__cplusplus)
+    endif()
 endif()
 
 set_target_properties(aura PROPERTIES

@@ -1,0 +1,75 @@
+name: Build Windows portable release
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-2022
+
+    defaults:
+      run:
+        working-directory: aura
+
+    steps:
+      # 1. Get the code
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # 2. Install Qt
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          cache: true
+
+      # 3. Configure CMake
+      - name: Configure CMake
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+
+      # 4. Build Aura
+      - name: Build Aura
+        run: cmake --build build --config Release --parallel
+
+      # 5. Copy Aura.exe and bundle all required Qt files
+      - name: Deploy Qt
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item ".\build\Release\aura.exe" ".\dist\Aura.exe"
+
+          windeployqt `
+            --release `
+            --no-translations `
+            --no-system-d3d-compiler `
+            --no-opengl-sw `
+            --qmldir "." `
+            ".\dist\Aura.exe"
+
+      # 6. Zip the portable app
+      - name: Zip portable app
+        shell: pwsh
+        run: Compress-Archive -Path ".\dist\*" -DestinationPath ".\Aura-Windows-x64.zip" -Force
+
+      # 7. Upload the finished portable application
+      - name: Upload portable app
+        uses: actions/upload-artifact@v4
+        with:
+          name: Aura-Windows-x64
+          path: aura/Aura-Windows-x64.zip
+
+      # 8. On a version tag, also attach the zip to a GitHub release
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: aura/Aura-Windows-x64.zip
