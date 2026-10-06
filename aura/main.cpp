@@ -13,6 +13,7 @@
 #include <algorithm>
 
 #ifdef _WIN32
+
 #include <windows.h>
 
 #include <winrt/base.h>
@@ -21,6 +22,7 @@
 #include <winrt/Windows.Media.Control.h>
 
 #pragma comment(lib, "windowsapp.lib")
+
 #endif
 
 
@@ -47,29 +49,20 @@ public:
         : QObject(parent)
     {
 #ifdef _WIN32
-        // Delay Windows Runtime initialization until Qt's
-        // event loop has started.
+
+        // Give Qt time to finish setting up its main thread
+        // before accessing Windows media APIs.
         QTimer::singleShot(
             1000,
             this,
             &Player::initialize
         );
+
 #endif
     }
 
 
-    ~Player()
-    {
-#ifdef _WIN32
-        if (m_initialized) {
-            try {
-                winrt::uninit_apartment();
-            }
-            catch (...) {
-            }
-        }
-#endif
-    }
+    ~Player() = default;
 
 
     bool connected() const
@@ -127,13 +120,17 @@ public:
     Q_INVOKABLE void playPause()
     {
 #ifdef _WIN32
+
         try {
+
             if (m_session) {
                 m_session.TryTogglePlayPauseAsync();
             }
+
         }
         catch (...) {
         }
+
 #endif
     }
 
@@ -145,13 +142,17 @@ public:
     Q_INVOKABLE void next()
     {
 #ifdef _WIN32
+
         try {
+
             if (m_session) {
                 m_session.TrySkipNextAsync();
             }
+
         }
         catch (...) {
         }
+
 #endif
     }
 
@@ -163,13 +164,17 @@ public:
     Q_INVOKABLE void previous()
     {
 #ifdef _WIN32
+
         try {
+
             if (m_session) {
                 m_session.TrySkipPreviousAsync();
             }
+
         }
         catch (...) {
         }
+
 #endif
     }
 
@@ -181,10 +186,12 @@ public:
     Q_INVOKABLE void seek(qint64 milliseconds)
     {
 #ifdef _WIN32
+
         try {
 
-            if (!m_session)
+            if (!m_session) {
                 return;
+            }
 
 
             const int64_t ticks =
@@ -196,9 +203,11 @@ public:
             m_session.TryChangePlaybackPositionAsync(
                 ticks
             );
+
         }
         catch (...) {
         }
+
 #endif
     }
 
@@ -227,7 +236,7 @@ private:
 #ifdef _WIN32
 
     // ========================================================
-    // INITIALIZE WINDOWS MEDIA SESSION
+    // INITIALIZE
     // ========================================================
 
     void initialize()
@@ -244,21 +253,38 @@ private:
 
         try {
 
-            winrt::init_apartment(
-                winrt::apartment_type::multi_threaded
-            );
-
-            m_initialized = true;
+            // IMPORTANT:
+            //
+            // Do NOT call winrt::init_apartment() here.
+            //
+            // Qt has already initialized COM on this thread.
+            // Calling init_apartment() again can produce:
+            //
+            // "Cannot change thread mode after it is set."
+            // HRESULT 0x80010106
 
 
             qDebug()
-                << "Aura: WinRT initialized.";
+                << "Aura: Requesting Windows media session manager...";
 
 
             m_manager =
                 winrt::Windows::Media::Control::
                 GlobalSystemMediaTransportControlsSessionManager::
                 RequestAsync().get();
+
+
+            if (!m_manager) {
+
+                qDebug()
+                    << "Aura: Media session manager is NULL.";
+
+                m_connected = false;
+
+                emit updated();
+
+                return;
+            }
 
 
             qDebug()
@@ -276,8 +302,6 @@ private:
             m_timer.start(500);
 
 
-            // Run immediately rather than waiting for the
-            // first timer tick.
             poll();
 
         }
@@ -313,7 +337,6 @@ private:
             qDebug()
                 << "Aura: UNKNOWN INITIALIZATION ERROR.";
 
-
             m_connected = false;
 
             emit updated();
@@ -322,7 +345,7 @@ private:
 
 
     // ========================================================
-    // POLL WINDOWS MEDIA SESSIONS
+    // POLL
     // ========================================================
 
     void poll()
@@ -366,7 +389,7 @@ private:
 
 
             // ------------------------------------------------
-            // Examine every Windows media session.
+            // Examine all media sessions
             // ------------------------------------------------
 
             for (
@@ -417,8 +440,8 @@ private:
                     << sourceName;
 
 
-                // Spotify normally contains "Spotify" in
-                // its AppUserModelId.
+                // Spotify's AppUserModelId normally contains
+                // the word Spotify.
                 if (
                     sourceName.contains(
                         QStringLiteral("Spotify"),
@@ -440,7 +463,7 @@ private:
 
 
             // ------------------------------------------------
-            // Choose Spotify session.
+            // Choose session
             // ------------------------------------------------
 
             if (spotifySession) {
@@ -455,9 +478,6 @@ private:
             }
             else if (firstSession) {
 
-                // Fallback to the first Windows media session.
-                // This helps diagnose cases where Spotify's
-                // AppUserModelId is unusual.
                 m_session =
                     firstSession;
 
@@ -503,7 +523,7 @@ private:
 
 
             // ------------------------------------------------
-            // Media properties
+            // Get media properties
             // ------------------------------------------------
 
             auto properties =
@@ -607,8 +627,8 @@ private:
                 / 10000;
 
 
-            // Windows media sessions don't provide a normal
-            // Spotify artwork URL through this API.
+            // Artwork isn't exposed as a normal URL by this
+            // Windows API.
             m_artUrl.clear();
 
 
@@ -645,7 +665,6 @@ private:
             qDebug()
                 << "Aura: UNKNOWN POLLING ERROR.";
 
-
             m_connected = false;
         }
 
@@ -665,9 +684,6 @@ private:
     winrt::Windows::Media::Control::
         GlobalSystemMediaTransportControlsSession
         m_session{ nullptr };
-
-
-    bool m_initialized = false;
 
 
 #else
@@ -868,7 +884,8 @@ private:
                 );
 
 
-            m_bars[i] = value;
+            m_bars[i] =
+                value;
         }
 
 
