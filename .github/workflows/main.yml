@@ -13,25 +13,46 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: Install dependencies
-        run: npm install
-
-      - name: Build
-        run: npm run build
-
-      - name: Package
+      - name: Check project files
         shell: pwsh
         run: |
-          mkdir dist
-          Copy-Item -Recurse -Force .\dist\* .\release\
+          Write-Host "Current directory:"
+          Get-Location
+          Write-Host "Files:"
+          Get-ChildItem -Force
+          Write-Host "CMakeLists.txt:"
+          Test-Path .\CMakeLists.txt
 
-      - name: Upload
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          modules: qtmultimedia
+          cache: true
+
+      - name: Configure CMake
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+
+      - name: Build
+        run: cmake --build build --config Release
+
+      - name: Deploy Qt
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist
+          Copy-Item .\build\Release\aura.exe .\dist\Aura.exe
+          windeployqt --release --qmldir . .\dist\Aura.exe
+
+      - name: Zip portable app
+        shell: pwsh
+        run: |
+          Compress-Archive -Path .\dist\* -DestinationPath .\Aura-Windows-x64.zip
+
+      - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: Aura-Windows-x64
-          path: release\
+          path: Aura-Windows-x64.zip
