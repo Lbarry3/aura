@@ -1,23 +1,34 @@
-#include <QDebug>
+#include <QColor>
+#include <QCoreApplication>
+#include <QDateTime>
+#include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QGuiApplication>
 #include <QImage>
 #include <QMutex>
 #include <QMutexLocker>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QPainter>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickImageProvider>
-#include <QQuickStyle>
+#include <QStandardPaths>
 #include <QString>
 #include <QTimer>
+#include <QUrl>
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -51,13 +62,148 @@ namespace wss = winrt::Windows::Storage::Streams;
 
 
 // ============================================================
-// ALBUM ART (shared between the media thread and QML)
+// ALBUM ART  (decoded + prepared off the UI thread)
 // ============================================================
+
+struct ArtImages
+{
+    QImage cover;      // rounded square, shown next to the lyrics
+    QImage backdrop;   // tiny, pre-blurred, used as the window background
+    QColor accent;     // dominant vivid colour (invalid for greyscale art)
+};
+
+namespace art {
+
+// Rounded corners are baked into the bitmap, so the GPU never needs a mask effect.
+static QImage roundedSquare(const QImage &square, int size, double radiusFrac)
+{
+    const QImage scaled = square.scaled(size, size, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                              .convertToFormat(QImage::Format_ARGB32_Premultiplied);
+
+    QImage out(size, size, QImage::Format_ARGB32_Premultiplied);
+    out.fill(Qt::transparent);
+
+    QPainter p(&out);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setPen(Qt::NoPen);
+    p.setBrush(QBrush(scaled));
+    const double r = size * radiusFrac;
+    p.drawRoundedRect(QRectF(0, 0, size, size), r, r);
+    p.end();
+    return out;
+}
+
+// Separable box blur on a tiny RGB32 image; a few passes approximate a gaussian.
+static void boxBlur(QImage &img, int radius, int passes)
+{
+    const int w = img.width();
+    const int h = img.height();
+    std::vector<QRgb> tmp(static_cast<size_t>(std::max(w, h)));
+
+    for (int pass = 0; pass < passes; ++pass) {
+        for (int y = 0; y < h; ++y) {
+            QRgb *line = reinterpret_cast<QRgb *>(img.scanLine(y));
+            for (int x = 0; x < w; ++x) {
+                int r = 0, g = 0, b = 0, n = 0;
+                for (int k = -radius; k <= radius; ++k) {
+                    const QRgb c = line[std::clamp(x + k, 0, w - 1)];
+                    r += qRed(c);
+                    g += qGreen(c);
+                    b += qBlue(c);
+                    ++n;
+                }
+                tmp[static_cast<size_t>(x)] = qRgb(r / n, g / n, b / n);
+            }
+            std::copy(tmp.begin(), tmp.begin() + w, line);
+        }
+
+        for (int x = 0; x < w; ++x) {
+            for (int y = 0; y < h; ++y) {
+                int r = 0, g = 0, b = 0, n = 0;
+                for (int k = -radius; k <= radius; ++k) {
+                    const int yy = std::clamp(y + k, 0, h - 1);
+                    const QRgb c = reinterpret_cast<const QRgb *>(img.constScanLine(yy))[x];
+                    r += qRed(c);
+                    g += qGreen(c);
+                    b += qBlue(c);
+                    ++n;
+                }
+                tmp[static_cast<size_t>(y)] = qRgb(r / n, g / n, b / n);
+            }
+            for (int y = 0; y < h; ++y)
+                reinterpret_cast<QRgb *>(img.scanLine(y))[x] = tmp[static_cast<size_t>(y)];
+        }
+    }
+}
+
+// Saturation-weighted average so the accent is the "colour" of the cover, not its grey.
+static QColor dominantColor(const QImage &img)
+{
+    double sr = 0.0, sg = 0.0, sb = 0.0, sw = 0.0;
+
+    for (int y = 0; y < img.height(); ++y) {
+        for (int x = 0; x < img.width(); ++x) {
+            const QColor c = QColor::fromRgb(img.pixel(x, y));
+            const double v = c.valueF();
+            if (v < 0.18)
+                continue;
+            const double s = c.saturationF();
+            const double w = s * s * v;
+            sr += w * c.redF();
+            sg += w * c.greenF();
+            sb += w * c.blueF();
+            sw += w;
+        }
+    }
+
+    if (sw < 0.5)
+        return QColor();
+
+    const QColor avg = QColor::fromRgbF(static_cast<float>(sr / sw),
+                                        static_cast<float>(sg / sw),
+                                        static_cast<float>(sb / sw));
+    double h = avg.hsvHueF();
+    if (h < 0.0)
+        h = 0.0;
+    const double s = std::clamp<double>(avg.hsvSaturationF() * 1.1, 0.5, 0.95);
+    const double v = std::clamp<double>(avg.valueF() * 1.15, 0.85, 1.0);
+    return QColor::fromHsvF(static_cast<float>(h), static_cast<float>(s), static_cast<float>(v));
+}
+
+static ArtImages process(const QImage &src)
+{
+    ArtImages out;
+    if (src.isNull())
+        return out;
+
+    const QImage rgb = src.convertToFormat(QImage::Format_RGB32);
+    const int side = std::min(rgb.width(), rgb.height());
+    if (side < 8)
+        return out;
+
+    const QImage square = rgb.copy((rgb.width() - side) / 2, (rgb.height() - side) / 2, side, side);
+
+    out.cover = roundedSquare(square, std::clamp(side, 96, 640), 0.075);
+
+    const QImage tiny = square.scaled(32, 32, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                            .convertToFormat(QImage::Format_RGB32);
+    out.accent = dominantColor(tiny);
+
+    QImage backdrop = square.scaled(64, 64, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                          .convertToFormat(QImage::Format_RGB32);
+    boxBlur(backdrop, 5, 3);
+    out.backdrop = backdrop;
+
+    return out;
+}
+
+} // namespace art
 
 struct ArtStore
 {
     QMutex mutex;
-    QImage image;
+    QImage cover;
+    QImage backdrop;
 };
 
 class ArtProvider : public QQuickImageProvider
@@ -69,12 +215,13 @@ public:
     {
     }
 
-    QImage requestImage(const QString &, QSize *size, const QSize &requested) override
+    // ids: "cover/<n>" or "bg/<n>"  (n only exists to bust QML's image cache)
+    QImage requestImage(const QString &id, QSize *size, const QSize &requested) override
     {
         QImage img;
         {
             QMutexLocker lock(&m_store->mutex);
-            img = m_store->image;
+            img = id.startsWith(QLatin1String("bg")) ? m_store->backdrop : m_store->cover;
         }
 
         if (img.isNull()) {
@@ -87,7 +234,7 @@ public:
 
         if (requested.width() > 0 && requested.height() > 0
             && (img.width() > requested.width() || img.height() > requested.height())) {
-            img = img.scaled(requested, Qt::KeepAspectRatioByExpanding, Qt::SmoothTransformation);
+            img = img.scaled(requested, Qt::KeepAspectRatio, Qt::SmoothTransformation);
         }
 
         if (size)
@@ -101,7 +248,7 @@ private:
 
 
 // ============================================================
-// PLAYER  (Windows media session, polled on a worker thread)
+// PLAYER  (Windows media session - event driven)
 // ============================================================
 
 struct MediaSnapshot
@@ -113,9 +260,13 @@ struct MediaSnapshot
     QString album;
     qint64 position = 0;
     qint64 length = 0;
-    int artState = 0;       // 0 = unchanged, 1 = cleared, 2 = new image
-    QString artUrl;
+    qint64 stamp = 0;   // identifies one timeline report from the player
 };
+
+static QString makeKey(const QString &title, const QString &artist, const QString &album)
+{
+    return title + QChar(0x1f) + artist + QChar(0x1f) + album;
+}
 
 class Player : public QObject
 {
@@ -128,22 +279,17 @@ class Player : public QObject
     Q_PROPERTY(QString album READ album NOTIFY updated)
     Q_PROPERTY(qint64 length READ length NOTIFY updated)
     Q_PROPERTY(qint64 position READ position NOTIFY positionChanged)
-    Q_PROPERTY(QString artUrl READ artUrl NOTIFY artChanged)
+    Q_PROPERTY(QString coverUrl READ coverUrl NOTIFY artChanged)
+    Q_PROPERTY(QString backdropUrl READ backdropUrl NOTIFY artChanged)
+    Q_PROPERTY(QColor artColor READ artColor NOTIFY artChanged)
+    Q_PROPERTY(bool hasArt READ hasArt NOTIFY artChanged)
 
 public:
-    explicit Player(std::shared_ptr<ArtStore> art, QObject *parent = nullptr)
+    explicit Player(std::shared_ptr<ArtStore> store, QObject *parent = nullptr)
         : QObject(parent)
-        , m_art(std::move(art))
+        , m_art(std::move(store))
     {
         m_clock.start();
-
-        // Smooth, locally-interpolated playback position for lyrics + progress bar.
-        m_tick.setInterval(33);
-        connect(&m_tick, &QTimer::timeout, this, [this] {
-            if (m_playing)
-                Q_EMIT positionChanged();
-        });
-        m_tick.start();
 
 #ifdef _WIN32
         m_thread = std::thread([this] { mediaLoop(); });
@@ -154,8 +300,17 @@ public:
     {
         m_running = false;
 #ifdef _WIN32
+        kick();
         if (m_thread.joinable())
             m_thread.join();
+
+        unhookSession();
+        try {
+            if (m_manager) {
+                m_manager.CurrentSessionChanged(m_tokCurrent);
+                m_manager.SessionsChanged(m_tokSessions);
+            }
+        } catch (...) {}
         m_manager = nullptr;
         m_session = nullptr;
 #endif
@@ -167,8 +322,12 @@ public:
     QString artist() const { return m_artist; }
     QString album() const { return m_album; }
     qint64 length() const { return m_length; }
-    QString artUrl() const { return m_artUrl; }
+    QString coverUrl() const { return m_coverUrl; }
+    QString backdropUrl() const { return m_backdropUrl; }
+    QColor artColor() const { return m_artColor; }
+    bool hasArt() const { return !m_coverUrl.isEmpty(); }
 
+    // Locally interpolated: QML samples this once per rendered frame.
     qint64 position() const
     {
         qint64 p = m_basePos;
@@ -186,14 +345,18 @@ public:
             if (auto s = session())
                 (void)s.TryTogglePlayPauseAsync();
         } catch (...) {}
+#endif
+        if (!m_connected)
+            return;
 
-        // Optimistic UI update; the next poll corrects it if needed.
+        // Optimistic: the UI flips instantly, stale reports are ignored briefly.
         m_basePos = position();
         m_clock.restart();
         m_playing = !m_playing;
+        m_toggled = true;
+        m_toggleClock.start();
         Q_EMIT updated();
         Q_EMIT positionChanged();
-#endif
     }
 
     Q_INVOKABLE void next()
@@ -218,19 +381,53 @@ public:
 
     Q_INVOKABLE void seek(qint64 milliseconds)
     {
-#ifdef _WIN32
         milliseconds = std::max<qint64>(0, milliseconds);
+        if (m_length > 0)
+            milliseconds = std::min(milliseconds, m_length);
+
+#ifdef _WIN32
         try {
             if (auto s = session())
                 (void)s.TryChangePlaybackPositionAsync(milliseconds * 10000);
         } catch (...) {}
-
+#endif
         m_basePos = milliseconds;
         m_clock.restart();
         Q_EMIT positionChanged();
-#else
-        Q_UNUSED(milliseconds)
-#endif
+    }
+
+    // Used when the player provides no artwork: QML finds a URL, we do the rest.
+    Q_INVOKABLE void fetchFallbackArt(const QString &url)
+    {
+        if (hasArt() || url.isEmpty())
+            return;
+
+        const QString key = m_key;
+        QNetworkRequest req{ QUrl(url) };
+        req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                         QNetworkRequest::NoLessSafeRedirectPolicy);
+
+        QNetworkReply *reply = m_net.get(req);
+        connect(reply, &QNetworkReply::finished, this, [this, reply, key]() {
+            reply->deleteLater();
+            if (reply->error() != QNetworkReply::NoError || key != m_key || hasArt())
+                return;
+
+            QImage img;
+            if (!img.loadFromData(reply->readAll()))
+                return;
+
+            ArtImages imgs = art::process(img);
+            if (imgs.cover.isNull())
+                return;
+
+            {
+                QMutexLocker lock(&m_art->mutex);
+                m_art->cover = imgs.cover;
+                m_art->backdrop = imgs.backdrop;
+            }
+            applyArtUrls(key, imgs.accent);
+        });
     }
 
 Q_SIGNALS:
@@ -242,48 +439,73 @@ Q_SIGNALS:
 private:
     // ---------------- GUI thread ----------------
 
+    void clearArt()
+    {
+        if (m_coverUrl.isEmpty() && m_backdropUrl.isEmpty())
+            return;
+        m_coverUrl.clear();
+        m_backdropUrl.clear();
+        Q_EMIT artChanged();
+    }
+
+    void applyArtUrls(const QString &key, const QColor &accent)
+    {
+        if (key != m_key)
+            return;
+
+        ++m_artSeq;
+        m_coverUrl = QStringLiteral("image://art/cover/%1").arg(m_artSeq);
+        m_backdropUrl = QStringLiteral("image://art/bg/%1").arg(m_artSeq);
+        if (accent.isValid())
+            m_artColor = accent;
+        Q_EMIT artChanged();
+    }
+
     void apply(const MediaSnapshot &s)
     {
-        const bool trackChangedNow =
-            s.connected && (s.title != m_title || s.artist != m_artist || s.album != m_album);
+        const QString key = s.connected ? makeKey(s.title, s.artist, s.album) : QString();
+        const bool trackNow = s.connected && key != m_key;
 
-        const bool metaChanged = trackChangedNow
+        bool playing = s.playing;
+        if (m_toggled && m_toggleClock.elapsed() < 800)
+            playing = m_playing;
+        else
+            m_toggled = false;
+
+        const bool stateChanged = trackNow
             || s.connected != m_connected
-            || s.playing != m_playing
-            || s.length != m_length
-            || s.title != m_title;
+            || playing != m_playing
+            || s.length != m_length;
 
-        // Re-base the local clock only when the reported position really disagrees
-        // with our interpolation - this keeps lyrics smooth.
+        // Only trust the player's position when it is a *new* report; our own
+        // clock is smoother than re-reading the same stale value over and over.
         const qint64 expected = position();
-        const bool rebase = trackChangedNow
-            || s.playing != m_playing
-            || !s.playing
-            || qAbs(expected - s.position) > 250;
+        const bool fresh = s.stamp != m_stamp;
+        const bool rebase = trackNow
+            || playing != m_playing
+            || !playing
+            || (fresh && qAbs(expected - s.position) > 60);
 
         m_connected = s.connected;
-        m_playing = s.playing;
+        m_playing = playing;
         m_title = s.title;
         m_artist = s.artist;
         m_album = s.album;
         m_length = s.length;
+        m_key = key;
+        m_stamp = s.stamp;
 
         if (rebase) {
             m_basePos = s.position;
             m_clock.restart();
         }
 
-        if (s.artState == 1) {
-            m_artUrl.clear();
-            Q_EMIT artChanged();
-        } else if (s.artState == 2) {
-            m_artUrl = s.artUrl;
-            Q_EMIT artChanged();
-        }
+        if (trackNow || !s.connected)
+            clearArt();
 
-        if (metaChanged)
+        if (stateChanged)
             Q_EMIT updated();
-        if (trackChangedNow)
+        if (trackNow)
             Q_EMIT trackChanged();
         if (rebase)
             Q_EMIT positionChanged();
@@ -292,6 +514,18 @@ private:
     void post(const MediaSnapshot &s)
     {
         QMetaObject::invokeMethod(this, [this, s]() { apply(s); }, Qt::QueuedConnection);
+    }
+
+    void postArt(const QString &key, ArtImages imgs)
+    {
+        {
+            QMutexLocker lock(&m_art->mutex);
+            m_art->cover = imgs.cover;
+            m_art->backdrop = imgs.backdrop;
+        }
+        const QColor accent = imgs.accent;
+        QMetaObject::invokeMethod(this, [this, key, accent]() { applyArtUrls(key, accent); },
+                                  Qt::QueuedConnection);
     }
 
 #ifdef _WIN32
@@ -309,8 +543,55 @@ private:
         return m_session;
     }
 
+    void kick()
+    {
+        {
+            std::lock_guard<std::mutex> lock(m_wakeMutex);
+            m_dirty = true;
+        }
+        m_wake.notify_one();
+    }
+
+    void unhookSession()
+    {
+        if (!m_hooked)
+            return;
+        try {
+            m_hooked.MediaPropertiesChanged(m_tokProps);
+            m_hooked.PlaybackInfoChanged(m_tokPlayback);
+            m_hooked.TimelinePropertiesChanged(m_tokTimeline);
+        } catch (...) {}
+        m_hooked = nullptr;
+    }
+
+    // Subscribe to the session so changes wake the worker immediately.
+    void hookSession(const wmc::GlobalSystemMediaTransportControlsSession &s)
+    {
+        if (s == m_hooked)
+            return;
+
+        unhookSession();
+        m_hooked = s;
+        w_haveProps = false;
+        m_propsDirty = true;
+
+        if (!s)
+            return;
+
+        try {
+            m_tokProps = s.MediaPropertiesChanged([this](auto &&, auto &&) {
+                m_propsDirty = true;
+                kick();
+            });
+            m_tokPlayback = s.PlaybackInfoChanged([this](auto &&, auto &&) { kick(); });
+            m_tokTimeline = s.TimelinePropertiesChanged([this](auto &&, auto &&) { kick(); });
+        } catch (...) {}
+    }
+
     void mediaLoop()
     {
+        using namespace std::chrono_literals;
+
         try {
             winrt::init_apartment(winrt::apartment_type::multi_threaded);
         } catch (...) {}
@@ -320,13 +601,19 @@ private:
                 if (!m_manager) {
                     m_manager = wmc::GlobalSystemMediaTransportControlsSessionManager::
                         RequestAsync().get();
+                    if (m_manager) {
+                        m_tokCurrent = m_manager.CurrentSessionChanged([this](auto &&, auto &&) { kick(); });
+                        m_tokSessions = m_manager.SessionsChanged([this](auto &&, auto &&) { kick(); });
+                    }
                 }
                 if (m_manager)
                     pollOnce();
             } catch (...) {}
 
-            for (int i = 0; i < 5 && m_running; ++i)
-                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            // Sleep until something happens (or 200 ms, to keep position fresh).
+            std::unique_lock<std::mutex> lock(m_wakeMutex);
+            m_wake.wait_for(lock, 200ms, [this] { return m_dirty || !m_running; });
+            m_dirty = false;
         }
     }
 
@@ -334,6 +621,9 @@ private:
                         QImage &out)
     {
         try {
+            if (!props)
+                return false;
+
             auto ref = props.Thumbnail();
             if (!ref)
                 return false;
@@ -357,29 +647,40 @@ private:
         }
     }
 
-    void postDisconnected()
+    void publishDisconnected()
     {
-        if (!w_wasConnected)
+        if (w_posted && !w_last.connected)
             return;
 
-        w_wasConnected = false;
-        w_key.clear();
-        w_artLoaded = false;
+        w_last = MediaSnapshot();
+        w_posted = true;
+        w_artKey.clear();
+        post(w_last);
+    }
 
-        MediaSnapshot snap;
-        snap.artState = 1;
-        post(snap);
+    static bool sameSnapshot(const MediaSnapshot &a, const MediaSnapshot &b)
+    {
+        return a.connected == b.connected
+            && a.playing == b.playing
+            && a.title == b.title
+            && a.artist == b.artist
+            && a.album == b.album
+            && a.length == b.length
+            && a.stamp == b.stamp
+            && (a.playing || a.position == b.position);
     }
 
     void pollOnce()
     {
+        using namespace std::chrono;
+        using namespace std::chrono_literals;
+
         wmc::GlobalSystemMediaTransportControlsSession chosen{ nullptr };
 
         auto sessions = m_manager.GetSessions();
         for (auto const &s : sessions) {
             try {
-                const QString id = toQ(s.SourceAppUserModelId());
-                if (id.contains(QStringLiteral("spotify"), Qt::CaseInsensitive)) {
+                if (toQ(s.SourceAppUserModelId()).contains(QStringLiteral("spotify"), Qt::CaseInsensitive)) {
                     chosen = s;
                     break;
                 }
@@ -389,29 +690,42 @@ private:
         if (!chosen)
             chosen = m_manager.GetCurrentSession();
 
+        hookSession(chosen);
+
         {
             std::lock_guard<std::mutex> lock(m_sessionMutex);
             m_session = chosen;
         }
 
         if (!chosen) {
-            postDisconnected();
+            publishDisconnected();
             return;
         }
 
-        auto props = chosen.TryGetMediaPropertiesAsync().get();
+        const auto now = steady_clock::now();
+
+        // Track metadata is the expensive call: only when the player says it changed
+        // (plus a slow safety refresh).
+        if (m_propsDirty.exchange(false) || !w_haveProps || now - w_lastProps > 1500ms) {
+            auto props = chosen.TryGetMediaPropertiesAsync().get();
+            w_props = props;
+            w_title = toQ(props.Title());
+            w_artist = toQ(props.Artist());
+            w_album = toQ(props.AlbumTitle());
+            w_haveProps = true;
+            w_lastProps = now;
+        }
+
+        if (w_title.isEmpty()) {
+            publishDisconnected();
+            return;
+        }
 
         MediaSnapshot snap;
-        snap.title = toQ(props.Title());
-        snap.artist = toQ(props.Artist());
-        snap.album = toQ(props.AlbumTitle());
-        snap.connected = !snap.title.isEmpty();
-
-        if (!snap.connected) {
-            postDisconnected();
-            return;
-        }
-        w_wasConnected = true;
+        snap.connected = true;
+        snap.title = w_title;
+        snap.artist = w_artist;
+        snap.album = w_album;
 
         auto playback = chosen.GetPlaybackInfo();
         snap.playing = playback
@@ -419,84 +733,118 @@ private:
                 == wmc::GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
 
         auto timeline = chosen.GetTimelineProperties();
+        if (timeline) {
+            const qint64 startMs = timeline.StartTime().count() / 10000;
+            const qint64 endMs = timeline.EndTime().count() / 10000;
+            snap.length = std::max<qint64>(0, endMs - startMs);
 
-        const qint64 startMs = timeline.StartTime().count() / 10000;
-        const qint64 endMs = timeline.EndTime().count() / 10000;
-        snap.length = std::max<qint64>(0, endMs - startMs);
+            // The reported position is a snapshot taken at LastUpdatedTime:
+            // add the time elapsed since then to get the true position.
+            qint64 position = timeline.Position().count() / 10000;
+            const auto reported = timeline.LastUpdatedTime();
+            snap.stamp = reported.time_since_epoch().count();
 
-        // The reported position is a snapshot taken at LastUpdatedTime:
-        // add the time elapsed since then so we start from the true position.
-        qint64 position = timeline.Position().count() / 10000;
-        if (snap.playing) {
-            const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-                winrt::clock::now() - timeline.LastUpdatedTime()).count();
-            if (elapsed > 0 && elapsed < 6ll * 3600 * 1000)
-                position += elapsed;
+            if (snap.playing) {
+                const auto elapsed = duration_cast<milliseconds>(winrt::clock::now() - reported).count();
+                if (elapsed > 0 && elapsed < 6ll * 3600 * 1000)
+                    position += elapsed;
+            }
+            if (snap.length > 0)
+                position = std::min(position, snap.length);
+            snap.position = std::max<qint64>(0, position);
         }
-        if (snap.length > 0)
-            position = std::min(position, snap.length);
-        snap.position = std::max<qint64>(0, position);
 
-        // Album art straight from the media session.
-        const QString key = snap.title + QChar(0x1f) + snap.artist + QChar(0x1f) + snap.album;
-        if (key != w_key) {
-            w_key = key;
+        if (!w_posted || !sameSnapshot(snap, w_last)) {
+            w_last = snap;
+            w_posted = true;
+            post(snap);
+        }
+
+        // Artwork comes after the text so the UI never waits on it.
+        const QString key = makeKey(w_title, w_artist, w_album);
+        if (key != w_artKey) {
+            w_artKey = key;
+            w_artDone = false;
             w_artTries = 0;
-            w_artLoaded = false;
-            snap.artState = 1;
+            w_nextArt = now;
         }
 
-        if (!w_artLoaded && w_artTries < 8) {
+        if (!w_artDone && w_artTries < 12 && now >= w_nextArt) {
             ++w_artTries;
             QImage img;
-            if (fetchThumbnail(props, img)) {
-                {
-                    QMutexLocker lock(&m_art->mutex);
-                    m_art->image = img;
+            if (fetchThumbnail(w_props, img)) {
+                ArtImages imgs = art::process(img);
+                if (!imgs.cover.isNull()) {
+                    w_artDone = true;
+                    postArt(key, std::move(imgs));
                 }
-                w_artLoaded = true;
-                snap.artState = 2;
-                snap.artUrl = QStringLiteral("image://art/%1").arg(++w_artCounter);
             }
+            if (!w_artDone)
+                w_nextArt = steady_clock::now() + 350ms;
         }
-
-        post(snap);
     }
 
     std::thread m_thread;
     std::mutex m_sessionMutex;
 
+    std::mutex m_wakeMutex;
+    std::condition_variable m_wake;
+    bool m_dirty = false;
+    std::atomic<bool> m_propsDirty{ true };
+
     wmc::GlobalSystemMediaTransportControlsSessionManager m_manager{ nullptr };
     wmc::GlobalSystemMediaTransportControlsSession m_session{ nullptr };
+    wmc::GlobalSystemMediaTransportControlsSession m_hooked{ nullptr };
+    winrt::event_token m_tokProps{};
+    winrt::event_token m_tokPlayback{};
+    winrt::event_token m_tokTimeline{};
+    winrt::event_token m_tokCurrent{};
+    winrt::event_token m_tokSessions{};
 
     // worker-thread-only state
-    QString w_key;
+    wmc::GlobalSystemMediaTransportControlsSessionMediaProperties w_props{ nullptr };
+    QString w_title;
+    QString w_artist;
+    QString w_album;
+    bool w_haveProps = false;
+    std::chrono::steady_clock::time_point w_lastProps{};
+
+    MediaSnapshot w_last;
+    bool w_posted = false;
+
+    QString w_artKey;
+    bool w_artDone = false;
     int w_artTries = 0;
-    int w_artCounter = 0;
-    bool w_artLoaded = false;
-    bool w_wasConnected = true;
+    std::chrono::steady_clock::time_point w_nextArt{};
 
 #endif
 
     std::shared_ptr<ArtStore> m_art;
     std::atomic<bool> m_running{ true };
+    QNetworkAccessManager m_net;
 
-    QTimer m_tick;
     QElapsedTimer m_clock;
+    QElapsedTimer m_toggleClock;
+    bool m_toggled = false;
 
     bool m_connected = false;
     bool m_playing = false;
     QString m_title;
     QString m_artist;
     QString m_album;
-    QString m_artUrl;
+    QString m_key;
+    QString m_coverUrl;
+    QString m_backdropUrl;
+    QColor m_artColor = QColor(168, 117, 255);
+    int m_artSeq = 0;
     qint64 m_basePos = 0;
     qint64 m_length = 0;
+    qint64 m_stamp = 0;
 };
 
 
 // ============================================================
-// VISUALIZER  (WASAPI loopback + FFT on a worker thread)
+// VISUALIZER  (WASAPI loopback -> FFT -> log-spaced bars)
 // ============================================================
 
 #ifdef _WIN32
@@ -652,7 +1000,7 @@ struct Capture
         if (FAILED(client->GetMixFormat(&format)))
             return false;
 
-        // 200 ms buffer, polled every ~10 ms.
+        // 200 ms buffer, drained every frame.
         if (FAILED(client->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK,
                                       2000000, 0, format, nullptr)))
             return false;
@@ -692,7 +1040,9 @@ struct Capture
 
             if (bits == 24) {
                 const BYTE *p = data + index * 3;
-                int32_t v = (p[0] << 8) | (p[1] << 16) | (p[2] << 24);
+                const int32_t v = static_cast<int32_t>((static_cast<uint32_t>(p[0]) << 8)
+                                                       | (static_cast<uint32_t>(p[1]) << 16)
+                                                       | (static_cast<uint32_t>(p[2]) << 24));
                 return static_cast<float>(v) / 2147483648.0f;
             }
 
@@ -760,15 +1110,12 @@ class Viz : public QObject
     Q_PROPERTY(double smoothing READ smoothing WRITE setSmoothing NOTIFY settingsChanged)
 
 public:
-    static constexpr int BAR_COUNT = 40;
-    static constexpr int FFT_SIZE = 2048;
+    static constexpr int BAR_COUNT = 64;
+    static constexpr int FFT_SIZE = 4096;
 
     explicit Viz(QObject *parent = nullptr)
         : QObject(parent)
     {
-        m_bars.fill(0.0f);
-        m_shared.fill(0.0f);
-
 #ifdef _WIN32
         m_thread = std::thread([this] { audioLoop(); });
 #endif
@@ -785,12 +1132,17 @@ public:
 
     int barCount() const { return BAR_COUNT; }
     int frame() const { return m_frame; }
-    double energy() const { return m_energy; }
-    double bass() const { return m_bass; }
+    double energy() const { return m_ui.energy; }
+    double bass() const { return m_ui.bass; }
 
     Q_INVOKABLE double bar(int i) const
     {
-        return (i >= 0 && i < BAR_COUNT) ? static_cast<double>(m_bars[i]) : 0.0;
+        return (i >= 0 && i < BAR_COUNT) ? static_cast<double>(m_ui.bars[i]) : 0.0;
+    }
+
+    Q_INVOKABLE double peak(int i) const
+    {
+        return (i >= 0 && i < BAR_COUNT) ? static_cast<double>(m_ui.peaks[i]) : 0.0;
     }
 
     double gain() const { return m_gain; }
@@ -820,11 +1172,19 @@ Q_SIGNALS:
     void settingsChanged();
 
 private:
-    void publish(const std::array<float, BAR_COUNT> &bars)
+    struct Frame
+    {
+        std::array<float, BAR_COUNT> bars{};
+        std::array<float, BAR_COUNT> peaks{};
+        float energy = 0.0f;
+        float bass = 0.0f;
+    };
+
+    void publish(const Frame &f)
     {
         {
             std::lock_guard<std::mutex> lock(m_sharedMutex);
-            m_shared = bars;
+            m_shared = f;
         }
 
         // At most one pending UI update at a time - the UI thread never gets flooded.
@@ -832,24 +1192,13 @@ private:
             return;
 
         QMetaObject::invokeMethod(this, [this]() {
-            std::array<float, BAR_COUNT> b;
+            Frame copy;
             {
                 std::lock_guard<std::mutex> lock(m_sharedMutex);
-                b = m_shared;
+                copy = m_shared;
             }
             m_posted = false;
-            m_bars = b;
-
-            double e = 0.0;
-            for (float v : b)
-                e += v;
-            m_energy = e / BAR_COUNT;
-
-            double s = 0.0;
-            for (int i = 0; i < 5; ++i)
-                s += b[i];
-            m_bass = s / 5.0;
-
+            m_ui = copy;
             ++m_frame;
             Q_EMIT frameChanged();
         }, Qt::QueuedConnection);
@@ -862,6 +1211,7 @@ private:
         using namespace std::chrono_literals;
         using clock = std::chrono::steady_clock;
 
+        timeBeginPeriod(1);   // 1 ms timer resolution -> a steady ~60 fps cadence
         const HRESULT coHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 
         {
@@ -871,22 +1221,31 @@ private:
             std::vector<float> ring(FFT_SIZE, 0.0f);
             std::vector<float> re(FFT_SIZE), im(FFT_SIZE), mags(FFT_SIZE / 2 + 1);
             std::vector<float> scratch;
-            scratch.reserve(8192);
+            scratch.reserve(16384);
 
+            std::array<float, BAR_COUNT> raw{};       // dB per band
+            std::array<float, BAR_COUNT> target{};    // 0..1 before temporal smoothing
+            std::array<float, BAR_COUNT> spread{};
             std::array<float, BAR_COUNT> smooth{};
+            std::array<float, BAR_COUNT> peaks{};
+            std::array<float, BAR_COUNT> hold{};
+
             size_t writePos = 0;
             double silence = 0.0;
+            double agc = -45.0;   // slow "loudest recent band" reference, in dB
+
+            constexpr double F_MIN = 35.0;
+            constexpr double RANGE_DB = 44.0;
+            constexpr double FLOOR_DB = -55.0;
 
             auto last = clock::now();
+            auto next = last;
             auto lastOpen = last - 2s;
             auto lastCheck = last;
 
-            constexpr double F_MIN = 40.0;
-            constexpr double F_MAX = 14000.0;
-
             while (m_running) {
                 const auto now = clock::now();
-                const double dt = std::chrono::duration<double>(now - last).count();
+                const double dt = std::clamp(std::chrono::duration<double>(now - last).count(), 0.001, 0.1);
                 last = now;
 
                 // --- device management (also follows output device changes) ---
@@ -903,11 +1262,9 @@ private:
 
                 // --- capture ---
                 scratch.clear();
-                if (cap.ready) {
-                    if (cap.read(scratch) < 0) {
-                        cap.close();
-                        scratch.clear();
-                    }
+                if (cap.ready && cap.read(scratch) < 0) {
+                    cap.close();
+                    scratch.clear();
                 }
 
                 if (!scratch.empty()) {
@@ -916,7 +1273,7 @@ private:
                     // Loopback delivers nothing while the device is idle:
                     // feed zeros so the bars fall back to rest instead of freezing.
                     silence += dt;
-                    if (silence > 0.06) {
+                    if (silence > 0.05) {
                         const size_t n = std::min<size_t>(FFT_SIZE, static_cast<size_t>(dt * cap.rate));
                         scratch.assign(n, 0.0f);
                     }
@@ -927,9 +1284,9 @@ private:
                     writePos = (writePos + 1) % FFT_SIZE;
                 }
 
-                // --- FFT over the latest window ---
+                // --- FFT over the latest window (oldest sample first) ---
                 for (int i = 0; i < FFT_SIZE; ++i) {
-                    re[i] = ring[(writePos + i) % FFT_SIZE] * fft.window[i];
+                    re[i] = ring[(writePos + static_cast<size_t>(i)) % FFT_SIZE] * fft.window[i];
                     im[i] = 0.0f;
                 }
                 fft.run(re.data(), im.data());
@@ -937,23 +1294,27 @@ private:
                 for (int i = 0; i <= FFT_SIZE / 2; ++i)
                     mags[i] = std::sqrt(re[i] * re[i] + im[i] * im[i]);
 
-                // --- map to log-spaced bars ---
-                const double gain = m_gain.load();
+                // --- bands: log-spaced, dB, tilted so highs are not buried ---
+                const double rate = cap.rate;
+                const double binW = rate / FFT_SIZE;
+                const double fMax = std::min(16000.0, rate * 0.45);
+                const double gainDb = 20.0 * std::log10(std::max(0.05, m_gain.load()));
                 const double bassBoost = m_bassBoost.load();
-                const double decay = m_smoothing.load();
-                const double binW = cap.rate / FFT_SIZE;
+                const double smoothing = m_smoothing.load();
+
+                double frameMax = -200.0;
 
                 for (int b = 0; b < BAR_COUNT; ++b) {
-                    const double f0 = F_MIN * std::pow(F_MAX / F_MIN, static_cast<double>(b) / BAR_COUNT);
-                    const double f1 = F_MIN * std::pow(F_MAX / F_MIN, static_cast<double>(b + 1) / BAR_COUNT);
+                    const double f0 = F_MIN * std::pow(fMax / F_MIN, static_cast<double>(b) / BAR_COUNT);
+                    const double f1 = F_MIN * std::pow(fMax / F_MIN, static_cast<double>(b + 1) / BAR_COUNT);
                     const double fc = std::sqrt(f0 * f1);
 
                     const double p0 = f0 / binW;
                     const double p1 = f1 / binW;
 
                     double mag = 0.0;
-                    if (p1 - p0 < 1.0) {
-                        // Band narrower than one FFT bin: interpolate.
+                    if (p1 - p0 < 1.5) {
+                        // Band narrower than ~1 FFT bin: interpolate between neighbours.
                         const double p = std::clamp(fc / binW, 1.0, FFT_SIZE / 2 - 2.0);
                         const int i0 = static_cast<int>(p);
                         const double fr = p - i0;
@@ -961,39 +1322,96 @@ private:
                     } else {
                         const int lo = std::max(1, static_cast<int>(std::ceil(p0)));
                         const int hi = std::min(FFT_SIZE / 2 - 1, static_cast<int>(std::floor(p1)));
-                        for (int i = lo; i <= hi; ++i)
-                            mag = std::max<double>(mag, mags[i]);
+                        double mx = 0.0, sumsq = 0.0;
+                        int count = 0;
+                        for (int i = lo; i <= hi; ++i) {
+                            mx = std::max<double>(mx, mags[i]);
+                            sumsq += static_cast<double>(mags[i]) * mags[i];
+                            ++count;
+                        }
+                        mag = count > 0 ? 0.6 * mx + 0.4 * std::sqrt(sumsq / count) : 0.0;
                     }
 
-                    // Normalise: a full-scale sine -> 0 dB.
-                    const double amp = mag / (FFT_SIZE / 4.0) * gain;
-                    double db = 20.0 * std::log10(amp + 1e-7);
+                    // A full-scale sine -> 0 dB (Hann window coherent gain is 0.5).
+                    const double amp = mag / (FFT_SIZE / 4.0);
+                    double db = 20.0 * std::log10(amp + 1e-9);
 
-                    db += 1.5 * std::log2(fc / 700.0);               // gentle spectral tilt
-                    if (fc < 250.0)
-                        db += bassBoost * 3.0 * (1.0 - fc / 250.0);  // bass emphasis
+                    db += 4.0 * std::log2(fc / 500.0);                 // spectral tilt
+                    if (fc < 180.0)
+                        db += bassBoost * 4.0 * (1.0 - fc / 180.0);    // bass emphasis
 
-                    double v = std::clamp((db + 80.0) / 58.0, 0.0, 1.0);
-                    v = std::pow(v, 1.3);
-
-                    const float old = smooth[b];
-                    float result;
-                    if (v > old)
-                        result = old + static_cast<float>(v - old) * 0.65f;      // fast attack
-                    else
-                        result = static_cast<float>(old * decay + v * (1.0 - decay)); // controlled fall
-
-                    smooth[b] = result;
+                    raw[b] = static_cast<float>(db);
+                    frameMax = std::max(frameMax, db);
                 }
 
-                publish(smooth);
+                // --- auto level: follows the loudest band, falls slowly, never amplifies silence ---
+                if (frameMax > agc)
+                    agc = frameMax;
+                else
+                    agc = std::max(FLOOR_DB, agc - 3.0 * dt);
 
-                std::this_thread::sleep_for(8ms);
+                for (int b = 0; b < BAR_COUNT; ++b) {
+                    double v = (raw[b] + gainDb - (agc - RANGE_DB)) / RANGE_DB;
+                    v = std::clamp(v, 0.0, 1.0);
+                    target[b] = static_cast<float>(std::pow(v, 1.7));
+                }
+
+                // light spatial smoothing so single bins do not spike
+                for (int b = 0; b < BAR_COUNT; ++b) {
+                    const float l = target[std::max(0, b - 1)];
+                    const float r = target[std::min(BAR_COUNT - 1, b + 1)];
+                    spread[b] = 0.25f * l + 0.5f * target[b] + 0.25f * r;
+                }
+
+                // --- time smoothing: instant-ish attack, controlled release, peak caps ---
+                const double attackTau = 0.020;
+                const double releaseTau = 0.05 + smoothing * 0.35;
+
+                for (int b = 0; b < BAR_COUNT; ++b) {
+                    const double old = smooth[b];
+                    const double v = spread[b];
+                    const double tau = v > old ? attackTau : releaseTau;
+                    const double cur = old + (v - old) * (1.0 - std::exp(-dt / tau));
+                    smooth[b] = static_cast<float>(cur);
+
+                    if (cur >= peaks[b]) {
+                        peaks[b] = static_cast<float>(cur);
+                        hold[b] = 0.35f;
+                    } else if (hold[b] > 0.0f) {
+                        hold[b] -= static_cast<float>(dt);
+                    } else {
+                        peaks[b] = std::max(static_cast<float>(cur), peaks[b] - static_cast<float>(0.6 * dt));
+                    }
+                }
+
+                Frame f;
+                f.bars = smooth;
+                f.peaks = peaks;
+
+                double e = 0.0;
+                for (float v : smooth)
+                    e += v;
+                f.energy = static_cast<float>(e / BAR_COUNT);
+
+                double bs = 0.0;
+                for (int b = 0; b < 12; ++b)
+                    bs += smooth[b];
+                f.bass = static_cast<float>(bs / 12.0);
+
+                publish(f);
+
+                // --- steady ~60 Hz ---
+                next += 16ms;
+                const auto after = clock::now();
+                if (next < after)
+                    next = after;
+                std::this_thread::sleep_until(next);
             }
         }
 
         if (SUCCEEDED(coHr))
             CoUninitialize();
+        timeEndPeriod(1);
     }
 
     std::thread m_thread;
@@ -1004,18 +1422,39 @@ private:
     std::atomic<bool> m_posted{ false };
 
     std::mutex m_sharedMutex;
-    std::array<float, BAR_COUNT> m_shared;
+    Frame m_shared;
 
     // GUI-thread state
-    std::array<float, BAR_COUNT> m_bars;
-    double m_energy = 0.0;
-    double m_bass = 0.0;
+    Frame m_ui;
     int m_frame = 0;
 
     std::atomic<double> m_gain{ 1.0 };
     std::atomic<double> m_bassBoost{ 1.0 };
-    std::atomic<double> m_smoothing{ 0.72 };
+    std::atomic<double> m_smoothing{ 0.6 };
 };
+
+
+// ============================================================
+// LOGGING  (the app has no console: errors go to a file)
+// ============================================================
+
+static QFile *g_log = nullptr;
+
+static void logHandler(QtMsgType type, const QMessageLogContext &, const QString &msg)
+{
+    if (!g_log || !g_log->isOpen())
+        return;
+
+    static const char *names[] = { "debug", "warning", "critical", "fatal", "info" };
+    const int idx = std::clamp(static_cast<int>(type), 0, 4);
+
+    const QString line = QStringLiteral("%1 [%2] %3\n")
+                             .arg(QDateTime::currentDateTime().toString(Qt::ISODate),
+                                  QLatin1String(names[idx]),
+                                  msg);
+    g_log->write(line.toUtf8());
+    g_log->flush();
+}
 
 
 // ============================================================
@@ -1024,12 +1463,19 @@ private:
 
 int main(int argc, char *argv[])
 {
-    // The native Windows style ignores custom backgrounds/handles - use Basic.
-    QQuickStyle::setStyle(QStringLiteral("Basic"));
-
     QGuiApplication app(argc, argv);
     app.setOrganizationName(QStringLiteral("Aura"));
     app.setApplicationName(QStringLiteral("Aura"));
+
+    {
+        const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+        QDir().mkpath(dir);
+        static QFile file(dir + QStringLiteral("/aura.log"));
+        if (file.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+            g_log = &file;
+            qInstallMessageHandler(logHandler);
+        }
+    }
 
     auto artStore = std::make_shared<ArtStore>();
 
@@ -1041,6 +1487,9 @@ int main(int argc, char *argv[])
 
     engine.rootContext()->setContextProperty(QStringLiteral("player"), &player);
     engine.rootContext()->setContextProperty(QStringLiteral("viz"), &viz);
+
+    QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed, &app,
+                     []() { QCoreApplication::exit(-1); }, Qt::QueuedConnection);
 
     engine.loadFromModule("Aura", "Main");
 
