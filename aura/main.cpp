@@ -6,20 +6,25 @@
 #include <QTimer>
 #include <QVariantList>
 #include <QUrl>
+
 #include <algorithm>
 #include <cmath>
+#include <string>
 
 #ifdef _WIN32
 #include <windows.h>
 #include <winrt/base.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Media.Control.h>
+
 #pragma comment(lib, "windowsapp.lib")
 #endif
 
+
 #ifdef _WIN32
 
-class Player : public QObject {
+class Player : public QObject
+{
     Q_OBJECT
 
     Q_PROPERTY(bool connected MEMBER m_conn NOTIFY updated)
@@ -32,22 +37,33 @@ class Player : public QObject {
     Q_PROPERTY(qint64 position MEMBER m_pos NOTIFY updated)
 
 public:
-    explicit Player(QObject *p = nullptr)
-        : QObject(p)
-    {
-        winrt::init_apartment(winrt::apartment_type::multi_threaded);
 
-        try {
+    explicit Player(QObject *parent = nullptr)
+        : QObject(parent)
+    {
+        winrt::init_apartment(
+            winrt::apartment_type::multi_threaded
+        );
+
+        try
+        {
             m_mgr =
                 winrt::Windows::Media::Control::
                 GlobalSystemMediaTransportControlsSessionManager::
                 RequestAsync().get();
         }
-        catch (...) {
+        catch (...)
+        {
             m_mgr = nullptr;
         }
 
-        connect(&timer, &QTimer::timeout, this, &Player::poll);
+        connect(
+            &timer,
+            &QTimer::timeout,
+            this,
+            &Player::poll
+        );
+
         timer.start(500);
 
         poll();
@@ -58,170 +74,307 @@ public:
         winrt::uninit_apartment();
     }
 
+
+    // -----------------------------------------------------
+    // Playback controls
+    // -----------------------------------------------------
+
     Q_INVOKABLE void playPause()
     {
-        if (m_session) {
-            m_session.TryTogglePlayPauseAsync();
+        try
+        {
+            if (m_session)
+                m_session.TryTogglePlayPauseAsync();
+        }
+        catch (...)
+        {
         }
     }
+
 
     Q_INVOKABLE void next()
     {
-        if (m_session) {
-            m_session.TrySkipNextAsync();
+        try
+        {
+            if (m_session)
+                m_session.TrySkipNextAsync();
+        }
+        catch (...)
+        {
         }
     }
+
 
     Q_INVOKABLE void previous()
     {
-        if (m_session) {
-            m_session.TrySkipPreviousAsync();
+        try
+        {
+            if (m_session)
+                m_session.TrySkipPreviousAsync();
+        }
+        catch (...)
+        {
         }
     }
 
-    Q_INVOKABLE void seek(qint64 ms)
+
+    Q_INVOKABLE void seek(qint64 milliseconds)
     {
-        if (m_session) {
-            // WinRT expects 100-nanosecond ticks.
-            // 1 millisecond = 10,000 ticks.
-            m_session.TryChangePlaybackPositionAsync(ms * 10000);
+        try
+        {
+            if (m_session)
+            {
+                // Windows Runtime uses 100-nanosecond ticks.
+                // 1 millisecond = 10,000 ticks.
+
+                const int64_t ticks =
+                    static_cast<int64_t>(milliseconds) * 10000;
+
+                m_session.TryChangePlaybackPositionAsync(ticks);
+            }
+        }
+        catch (...)
+        {
         }
     }
+
 
     Q_INVOKABLE void openUri(const QString &uri)
     {
         QDesktopServices::openUrl(QUrl(uri));
     }
 
+
+    // -----------------------------------------------------
+    // Spotify / media session polling
+    // -----------------------------------------------------
+
     void poll()
     {
-        try {
-            if (!m_mgr) {
+        try
+        {
+            if (!m_mgr)
+            {
                 m_conn = false;
                 emit updated();
                 return;
             }
 
+
             auto sessions = m_mgr.GetSessions();
 
-            winrt::Windows::Media::Control::
-                GlobalSystemMediaTransportControlsSession found{ nullptr };
+            const uint32_t count = sessions.Size();
 
-            // Look specifically for Spotify.
-            for (uint32_t i = 0; i < sessions.Size(); ++i) {
+
+            winrt::Windows::Media::Control::
+                GlobalSystemMediaTransportControlsSession
+                found{ nullptr };
+
+
+            // -------------------------------------------------
+            // Find Spotify.
+            //
+            // We deliberately use Size()/GetAt() rather than
+            // range-for because this is more reliable with the
+            // Windows SDK C++/WinRT headers on GitHub Actions.
+            // -------------------------------------------------
+
+            for (uint32_t i = 0; i < count; ++i)
+            {
                 auto session = sessions.GetAt(i);
 
-                auto id = session.SourceAppUserModelId();
+                auto sourceId =
+                    session.SourceAppUserModelId();
 
-                if (id.find(L"Spotify") != winrt::hstring::npos) {
+                std::wstring source =
+                    sourceId.c_str();
+
+                QString sourceName =
+                    QString::fromStdWString(source);
+
+                if (sourceName.contains(
+                        QStringLiteral("Spotify"),
+                        Qt::CaseInsensitive))
+                {
                     found = session;
                     break;
                 }
             }
 
-            // If Spotify isn't found, use the first available session.
-            if (!found && sessions.Size() > 0) {
+
+            // -------------------------------------------------
+            // If Spotify isn't available, use the first
+            // media session.
+            // -------------------------------------------------
+
+            if (!found && count > 0)
+            {
                 found = sessions.GetAt(0);
             }
 
+
             m_session = found;
-            m_conn = static_cast<bool>(m_session);
 
-            if (m_session) {
+            m_conn =
+                static_cast<bool>(m_session);
 
-                // Correct C++/WinRT API name.
+
+            // -------------------------------------------------
+            // Read current media information
+            // -------------------------------------------------
+
+            if (m_session)
+            {
                 auto props =
-                    m_session.TryGetMediaPropertiesAsync().get();
+                    m_session
+                    .TryGetMediaPropertiesAsync()
+                    .get();
 
-                auto info =
+
+                auto playbackInfo =
                     m_session.GetPlaybackInfo();
+
 
                 auto timeline =
                     m_session.GetTimelineProperties();
 
-                if (info) {
+
+                // -------------------------------------------------
+                // Playing state
+                // -------------------------------------------------
+
+                if (playbackInfo)
+                {
                     m_play =
-                        info.PlaybackStatus() ==
+                        playbackInfo.PlaybackStatus() ==
                         winrt::Windows::Media::Control::
                         GlobalSystemMediaTransportControlsSessionPlaybackStatus::
                         Playing;
                 }
-                else {
+                else
+                {
                     m_play = false;
                 }
 
-                if (props) {
+
+                // -------------------------------------------------
+                // Track title / artist
+                // -------------------------------------------------
+
+                if (props)
+                {
+                    std::wstring title =
+                        props.Title().c_str();
+
+                    std::wstring artist =
+                        props.Artist().c_str();
+
+
                     m_title =
-                        QString::fromWCharArray(
-                            props.Title().c_str());
+                        QString::fromStdWString(title);
 
                     m_artist =
-                        QString::fromWCharArray(
-                            props.Artist().c_str());
+                        QString::fromStdWString(artist);
                 }
-                else {
+                else
+                {
                     m_title.clear();
                     m_artist.clear();
                 }
 
-                m_tid = m_title + "|" + m_artist;
 
-                // WinRT TimeSpan is expressed in 100-nanosecond ticks.
+                // -------------------------------------------------
+                // Track ID used by QML to detect track changes
+                // -------------------------------------------------
+
+                m_tid =
+                    m_title +
+                    QStringLiteral("|") +
+                    m_artist;
+
+
+                // -------------------------------------------------
+                // Position / duration
+                //
+                // TimeSpan is in 100-nanosecond units.
+                // -------------------------------------------------
+
                 m_pos =
                     timeline.Position().count() / 10000;
 
                 m_len =
                     timeline.EndTime().count() / 10000;
 
-                // Artwork is still handled by the QML side.
+
+                // Artwork is handled separately by QML.
                 m_art.clear();
             }
-            else {
+            else
+            {
                 m_title.clear();
                 m_artist.clear();
                 m_tid.clear();
+
                 m_pos = 0;
                 m_len = 0;
+
                 m_play = false;
             }
         }
-        catch (...) {
+        catch (...)
+        {
             m_conn = false;
         }
+
 
         emit updated();
     }
 
+
 signals:
+
     void updated();
 
+
 private:
+
     QTimer timer;
+
 
     bool m_conn = false;
     bool m_play = false;
+
 
     QString m_title;
     QString m_artist;
     QString m_art;
     QString m_tid;
 
+
     qint64 m_len = 0;
     qint64 m_pos = 0;
 
-    winrt::Windows::Media::Control::
-        GlobalSystemMediaTransportControlsSessionManager m_mgr{ nullptr };
 
     winrt::Windows::Media::Control::
-        GlobalSystemMediaTransportControlsSession m_session{ nullptr };
+        GlobalSystemMediaTransportControlsSessionManager
+        m_mgr{ nullptr };
+
+
+    winrt::Windows::Media::Control::
+        GlobalSystemMediaTransportControlsSession
+        m_session{ nullptr };
 };
+
 
 #else
 
-// Non-Windows fallback.
-// Aura is packaged as a Windows application.
 
-class Player : public QObject {
+// =========================================================
+// Non-Windows fallback
+// =========================================================
+
+class Player : public QObject
+{
     Q_OBJECT
 
     Q_PROPERTY(bool connected MEMBER m_conn NOTIFY updated)
@@ -234,25 +387,46 @@ class Player : public QObject {
     Q_PROPERTY(qint64 position MEMBER m_pos NOTIFY updated)
 
 public:
-    explicit Player(QObject *p = nullptr)
-        : QObject(p)
+
+    explicit Player(QObject *parent = nullptr)
+        : QObject(parent)
     {
     }
 
-    Q_INVOKABLE void playPause() {}
-    Q_INVOKABLE void next() {}
-    Q_INVOKABLE void previous() {}
-    Q_INVOKABLE void seek(qint64) {}
 
-    Q_INVOKABLE void openUri(const QString &u)
+    Q_INVOKABLE void playPause()
     {
-        QDesktopServices::openUrl(QUrl(u));
     }
+
+
+    Q_INVOKABLE void next()
+    {
+    }
+
+
+    Q_INVOKABLE void previous()
+    {
+    }
+
+
+    Q_INVOKABLE void seek(qint64)
+    {
+    }
+
+
+    Q_INVOKABLE void openUri(const QString &uri)
+    {
+        QDesktopServices::openUrl(QUrl(uri));
+    }
+
 
 signals:
+
     void updated();
 
+
 private:
+
     bool m_conn = false;
     bool m_play = false;
 
@@ -268,55 +442,91 @@ private:
 #endif
 
 
-// ---------------------------------------------------------
-// Lightweight visualizer
-// ---------------------------------------------------------
 
-class Viz : public QObject {
+// =========================================================
+// Visualizer
+// =========================================================
+
+class Viz : public QObject
+{
     Q_OBJECT
 
-    Q_PROPERTY(QVariantList bars MEMBER m_bars NOTIFY barsChanged)
-    Q_PROPERTY(qreal gain MEMBER m_gain)
-    Q_PROPERTY(qreal decay MEMBER m_decay)
+    Q_PROPERTY(
+        QVariantList bars
+        MEMBER m_bars
+        NOTIFY barsChanged
+    )
+
+    Q_PROPERTY(
+        qreal gain
+        MEMBER m_gain
+    )
+
+    Q_PROPERTY(
+        qreal decay
+        MEMBER m_decay
+    )
+
 
 public:
+
     static constexpr int B = 48;
 
-    explicit Viz(QObject *p = nullptr)
-        : QObject(p), phase(0)
+
+    explicit Viz(QObject *parent = nullptr)
+        : QObject(parent),
+          phase(0.0)
     {
-        m_bars = QVariantList(B, 0.0);
+        m_bars =
+            QVariantList(B, 0.0);
+
 
         connect(
-            &t,
+            &timer,
             &QTimer::timeout,
             this,
             &Viz::tick
         );
 
-        t.start(33);
+
+        timer.start(33);
     }
+
 
     Q_INVOKABLE void reset()
     {
-        m_bars = QVariantList(B, 0.0);
+        m_bars =
+            QVariantList(B, 0.0);
+
         emit barsChanged();
     }
 
+
 signals:
+
     void barsChanged();
 
+
 private:
+
     void tick()
     {
         phase += 0.12;
 
-        for (int i = 0; i < B; ++i) {
 
+        for (int i = 0; i < B; ++i)
+        {
             double wave =
-                (std::sin(phase + i * 0.42) + 1.0) / 2.0;
+                (
+                    std::sin(
+                        phase +
+                        static_cast<double>(i) * 0.42
+                    )
+                    + 1.0
+                ) / 2.0;
 
-            double v =
+
+            double value =
                 std::max(
                     0.0,
                     std::min(
@@ -325,20 +535,24 @@ private:
                     )
                 );
 
+
             double old =
                 m_bars[i].toDouble();
 
+
             m_bars[i] =
                 std::max(
-                    v,
+                    value,
                     old * m_decay
                 );
         }
 
+
         emit barsChanged();
     }
 
-    QTimer t;
+
+    QTimer timer;
 
     QVariantList m_bars;
 
@@ -349,97 +563,140 @@ private:
 };
 
 
-// ---------------------------------------------------------
-// Spotify authentication/settings
-// ---------------------------------------------------------
 
-class Auth : public QObject {
+// =========================================================
+// Authentication / settings
+// =========================================================
+
+class Auth : public QObject
+{
     Q_OBJECT
 
-    Q_PROPERTY(QString token READ token NOTIFY tokenChanged)
-    Q_PROPERTY(QString savedClientId READ savedClientId CONSTANT)
+    Q_PROPERTY(
+        QString token
+        READ token
+        NOTIFY tokenChanged
+    )
+
+    Q_PROPERTY(
+        QString savedClientId
+        READ savedClientId
+        CONSTANT
+    )
+
 
 public:
-    explicit Auth(QObject *p = nullptr)
-        : QObject(p)
+
+    explicit Auth(QObject *parent = nullptr)
+        : QObject(parent)
     {
     }
+
 
     QString token() const
     {
         return {};
     }
 
+
     QString savedClientId() const
     {
         return QSettings()
-            .value("clientId")
+            .value(QStringLiteral("clientId"))
             .toString();
     }
 
+
     Q_INVOKABLE void login(const QString &id)
     {
-        QSettings().setValue(
-            "clientId",
+        QSettings settings;
+
+        settings.setValue(
+            QStringLiteral("clientId"),
             id.trimmed()
         );
 
         emit tokenChanged();
     }
 
+
     Q_INVOKABLE void logout()
     {
-        QSettings s;
+        QSettings settings;
 
-        s.remove("clientId");
+        settings.remove(
+            QStringLiteral("clientId")
+        );
 
         emit tokenChanged();
     }
 
+
 signals:
+
     void tokenChanged();
 };
 
 
-// ---------------------------------------------------------
+
+// =========================================================
 // Main
-// ---------------------------------------------------------
+// =========================================================
 
 int main(int argc, char *argv[])
 {
     QGuiApplication app(argc, argv);
 
-    app.setOrganizationName("Aura");
-    app.setApplicationName("Aura");
+
+    app.setOrganizationName(
+        QStringLiteral("Aura")
+    );
+
+    app.setApplicationName(
+        QStringLiteral("Aura")
+    );
+
 
     Player player;
     Viz viz;
     Auth auth;
 
+
     QQmlApplicationEngine engine;
 
+
     engine.rootContext()->setContextProperty(
-        "player",
+        QStringLiteral("player"),
         &player
     );
 
+
     engine.rootContext()->setContextProperty(
-        "viz",
+        QStringLiteral("viz"),
         &viz
     );
 
+
     engine.rootContext()->setContextProperty(
-        "auth",
+        QStringLiteral("auth"),
         &auth
     );
 
-    engine.loadFromModule("Aura", "Main");
 
-    if (engine.rootObjects().isEmpty()) {
+    engine.loadFromModule(
+        QStringLiteral("Aura"),
+        QStringLiteral("Main")
+    );
+
+
+    if (engine.rootObjects().isEmpty())
+    {
         return 1;
     }
 
+
     return app.exec();
 }
+
 
 #include "main.moc"
