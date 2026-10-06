@@ -45,7 +45,6 @@ class Player : public QObject
     Q_PROPERTY(bool playing READ playing NOTIFY updated)
     Q_PROPERTY(QString title READ title NOTIFY updated)
     Q_PROPERTY(QString artist READ artist NOTIFY updated)
-    Q_PROPERTY(QString trackId READ trackId NOTIFY updated)
     Q_PROPERTY(qint64 length READ length NOTIFY updated)
     Q_PROPERTY(qint64 position READ position NOTIFY updated)
 
@@ -63,13 +62,35 @@ public:
 #endif
     }
 
-    bool connected() const { return m_connected; }
-    bool playing() const { return m_playing; }
-    QString title() const { return m_title; }
-    QString artist() const { return m_artist; }
-    QString trackId() const { return m_trackId; }
-    qint64 length() const { return m_length; }
-    qint64 position() const { return m_position; }
+    bool connected() const
+    {
+        return m_connected;
+    }
+
+    bool playing() const
+    {
+        return m_playing;
+    }
+
+    QString title() const
+    {
+        return m_title;
+    }
+
+    QString artist() const
+    {
+        return m_artist;
+    }
+
+    qint64 length() const
+    {
+        return m_length;
+    }
+
+    qint64 position() const
+    {
+        return m_position;
+    }
 
     Q_INVOKABLE void playPause()
     {
@@ -113,9 +134,13 @@ public:
                 return;
 
             const int64_t ticks =
-                static_cast<int64_t>(milliseconds) * 10000;
+                static_cast<int64_t>(
+                    milliseconds
+                ) * 10000;
 
-            m_session.TryChangePlaybackPositionAsync(ticks);
+            m_session.TryChangePlaybackPositionAsync(
+                ticks
+            );
         }
         catch (...) {}
 #endif
@@ -225,7 +250,10 @@ private:
                             Qt::CaseInsensitive
                         )
                     ) {
-                        spotify = session;
+
+                        spotify =
+                            session;
+
                         break;
                     }
 
@@ -242,12 +270,15 @@ private:
 
                 m_connected = false;
                 m_playing = false;
+
                 m_title.clear();
                 m_artist.clear();
+
                 m_position = 0;
                 m_length = 0;
 
                 emit updated();
+
                 return;
             }
 
@@ -420,7 +451,13 @@ public:
 
     void setGain(double value)
     {
-        m_gain = std::clamp(value, 0.1, 5.0);
+        m_gain =
+            std::clamp(
+                value,
+                0.1,
+                5.0
+            );
+
         emit settingsChanged();
     }
 
@@ -432,7 +469,11 @@ public:
     void setSensitivity(double value)
     {
         m_sensitivity =
-            std::clamp(value, 0.1, 5.0);
+            std::clamp(
+                value,
+                0.1,
+                5.0
+            );
 
         emit settingsChanged();
     }
@@ -445,7 +486,11 @@ public:
     void setBassBoost(double value)
     {
         m_bassBoost =
-            std::clamp(value, 0.0, 4.0);
+            std::clamp(
+                value,
+                0.0,
+                4.0
+            );
 
         emit settingsChanged();
     }
@@ -458,7 +503,11 @@ public:
     void setSmoothing(double value)
     {
         m_smoothing =
-            std::clamp(value, 0.0, 0.95);
+            std::clamp(
+                value,
+                0.0,
+                0.95
+            );
 
         emit settingsChanged();
     }
@@ -517,10 +566,9 @@ private:
             return false;
 
         hr =
-            m_audioClient
-                ->GetMixFormat(
-                    &m_format
-                );
+            m_audioClient->GetMixFormat(
+                &m_format
+            );
 
         if (FAILED(hr))
             return false;
@@ -716,6 +764,7 @@ private:
                         c < channels;
                         ++c
                     ) {
+
                         sum +=
                             samples[
                                 i * channels + c
@@ -743,13 +792,14 @@ private:
                     ++i
                 ) {
 
-                    double sum = 0;
+                    double sum = 0.0;
 
                     for (
                         int c = 0;
                         c < channels;
                         ++c
                     ) {
+
                         sum +=
                             samples[
                                 i * channels + c
@@ -778,13 +828,14 @@ private:
                     ++i
                 ) {
 
-                    double sum = 0;
+                    double sum = 0.0;
 
                     for (
                         int c = 0;
                         c < channels;
                         ++c
                     ) {
+
                         sum +=
                             samples[
                                 i * channels + c
@@ -801,7 +852,9 @@ private:
             }
 
             m_captureClient
-                ->ReleaseBuffer(frames);
+                ->ReleaseBuffer(
+                    frames
+                );
 
             if (
                 FAILED(
@@ -834,6 +887,7 @@ private:
     void calculateFFT()
     {
         constexpr int N = 2048;
+
         constexpr double PI =
             3.14159265358979323846;
 
@@ -851,7 +905,11 @@ private:
         const size_t start =
             m_samples.size() - N;
 
-        for (int i = 0; i < N; ++i) {
+        for (
+            int i = 0;
+            i < N;
+            ++i
+        ) {
 
             const double window =
                 0.5 *
@@ -866,7 +924,9 @@ private:
                 );
 
             data[i] =
-                m_samples[start + i] *
+                m_samples[
+                    start + i
+                ] *
                 window;
         }
 
@@ -877,10 +937,13 @@ private:
             ++i
         ) {
 
-            int bit = N >> 1;
+            int bit =
+                N >> 1;
 
             while (j & bit) {
+
                 j ^= bit;
+
                 bit >>= 1;
             }
 
@@ -1025,7 +1088,9 @@ private:
             ) {
 
                 sum +=
-                    std::abs(data[b]);
+                    std::abs(
+                        data[b]
+                    );
 
                 ++amount;
             }
@@ -1068,27 +1133,30 @@ private:
             totalEnergy += value;
 
             const double old =
-                m_bars[bar].toDouble();
-
-            const double attack =
-                0.72;
-
-            const double release =
-                m_smoothing;
+                m_bars[
+                    bar
+                ].toDouble();
 
             if (value > old) {
 
-                m_bars[bar] =
+                m_bars[
+                    bar
+                ] =
                     old * 0.18 +
-                    value * attack;
+                    value * 0.82;
 
             }
             else {
 
-                m_bars[bar] =
-                    old * release +
+                m_bars[
+                    bar
+                ] =
+                    old * m_smoothing +
                     value *
-                    (1.0 - release);
+                    (
+                        1.0 -
+                        m_smoothing
+                    );
             }
         }
 
@@ -1109,12 +1177,12 @@ private:
         if (m_audioReady) {
 
             collectAudio();
+
             calculateFFT();
 
         }
         else {
 
-            // Only used while WASAPI is starting.
             m_phase += 0.16;
 
             for (
@@ -1184,7 +1252,7 @@ private:
 
 
 // ============================================================
-// AUTH PLACEHOLDER
+// AUTH
 // ============================================================
 
 class Auth : public QObject
