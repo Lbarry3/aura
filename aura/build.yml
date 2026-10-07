@@ -55,6 +55,13 @@ jobs:
             --qmldir "." `
             ".\dist\Aura.exe"
 
+          # Bundle the Visual C++ runtime so the zip also works on clean PCs.
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -property installationPath
+          $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -Directory -ErrorAction SilentlyContinue |
+                 Sort-Object FullName | Select-Object -Last 1
+          if ($crt) { Copy-Item "$($crt.FullName)\*.dll" ".\dist\" -Force }
+
       # 6. Zip the portable app
       - name: Zip portable app
         shell: pwsh
