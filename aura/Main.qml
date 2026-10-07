@@ -6,79 +6,105 @@ Window {
     id: root
 
     visible: true
-    width: 1240
+    width: 1220
     height: 780
-    minimumWidth: 940
-    minimumHeight: 620
+    minimumWidth: 980
+    minimumHeight: 640
     title: "Aura"
     color: "#07080c"
 
     // ========================================================
-    // SETTINGS (persisted between launches)
+    // SETTINGS (persisted)
     // ========================================================
 
-    property int themeIndex: 0              // 0 = follow the album art
-    property real backgroundArt: 0.75
-    property real backgroundDim: 0.45
+    property int themeIndex: 0                 // 0 = follow the album art
+
+    // background
+    property bool liveBackground: true
+    property real bgBlur: 4                    // 0..10
+    property real bgReact: 1.0                 // 0..3
+    property real backgroundArt: 0.9
+    property real backgroundDim: 0.42
     property real glow: 0.5
 
+    // visualizer
     property bool showVisualizer: true
-    property int vizStyle: 0                // 0 = bars, 1 = mirrored
-    property real vizHeight: 1.0
-    property real vizGain: 1.0
+    property int vizMode: 0                    // 0 normal, 1 circular
+    property int vizShape: 0                   // 0 bars, 1 wave
+    property int vizSource: 0                  // 0 Spotify only, 1 whole system
+    property real vizSens: 120                 // percent
     property real vizBass: 1.0
     property real vizSmoothing: 0.6
+    property real vizHeight: 1.0
 
+    // lyrics
     property bool showLyrics: true
-    property real lyricSize: 38
-    property real lyricOpacity: 0.38
-    property real lyricOffset: 150          // ms, positive = lyrics appear earlier
+    property real lyricSize: 26
+    property real lyricOpacity: 0.42
+    property real lyricOffset: 150             // ms, positive = lyrics appear earlier
 
+    // ui state
     property bool settingsOpen: false
+    property int settingsPage: 0
+    property bool libraryOpen: false
+    property var selectedPlaylist: null
+
+    readonly property color ui: "#1ed760"
 
     Settings {
-        category: "AuraV2"
+        category: "AuraV3"
         property alias themeIndex: root.themeIndex
+        property alias liveBackground: root.liveBackground
+        property alias bgBlur: root.bgBlur
+        property alias bgReact: root.bgReact
         property alias backgroundArt: root.backgroundArt
         property alias backgroundDim: root.backgroundDim
         property alias glow: root.glow
         property alias showVisualizer: root.showVisualizer
-        property alias vizStyle: root.vizStyle
-        property alias vizHeight: root.vizHeight
-        property alias vizGain: root.vizGain
+        property alias vizMode: root.vizMode
+        property alias vizShape: root.vizShape
+        property alias vizSource: root.vizSource
+        property alias vizSens: root.vizSens
         property alias vizBass: root.vizBass
         property alias vizSmoothing: root.vizSmoothing
+        property alias vizHeight: root.vizHeight
         property alias showLyrics: root.showLyrics
         property alias lyricSize: root.lyricSize
         property alias lyricOpacity: root.lyricOpacity
         property alias lyricOffset: root.lyricOffset
     }
 
-    // Visualizer engine settings: pushed explicitly, so a change always lands.
     function syncViz() {
-        viz.gain = vizGain
+        viz.gain = vizSens / 100
         viz.bassBoost = vizBass
         viz.smoothing = vizSmoothing
+        viz.sourceMode = vizSource
     }
-    onVizGainChanged: syncViz()
+    onVizSensChanged: syncViz()
     onVizBassChanged: syncViz()
     onVizSmoothingChanged: syncViz()
+    onVizSourceChanged: syncViz()
     Component.onCompleted: syncViz()
 
     function resetDefaults() {
         themeIndex = 0
-        backgroundArt = 0.75
-        backgroundDim = 0.45
+        liveBackground = true
+        bgBlur = 4
+        bgReact = 1.0
+        backgroundArt = 0.9
+        backgroundDim = 0.42
         glow = 0.5
         showVisualizer = true
-        vizStyle = 0
-        vizHeight = 1.0
-        vizGain = 1.0
+        vizMode = 0
+        vizShape = 0
+        vizSource = 0
+        vizSens = 120
         vizBass = 1.0
         vizSmoothing = 0.6
+        vizHeight = 1.0
         showLyrics = true
-        lyricSize = 38
-        lyricOpacity = 0.38
+        lyricSize = 26
+        lyricOpacity = 0.42
         lyricOffset = 150
     }
 
@@ -94,7 +120,6 @@ Window {
         { a: "#6ea8ff", b: "#d58cff" }
     ]
 
-    // "Auto" derives both colours from the current cover.
     readonly property color autoA: player.artColor
     readonly property color autoB: Qt.hsva((Math.max(0, autoA.hsvHue) + 0.09) % 1.0,
                                            Math.min(1, autoA.hsvSaturation * 0.75), 1.0, 1.0)
@@ -112,7 +137,7 @@ Window {
     // STATE
     // ========================================================
 
-    property real pos: 0                    // playback position, refreshed every frame
+    property real pos: 0
     property real seekPreview: 0
 
     property var lyricLines: []
@@ -123,6 +148,8 @@ Window {
     property string trackKey: ""
     property bool lyricsResetting: false
     property var lyricCache: ({})
+
+    readonly property bool ringMode: showVisualizer && vizMode === 1
 
     onPosChanged: syncLyric()
     onLyricOffsetChanged: syncLyric()
@@ -143,9 +170,7 @@ Window {
             artTimer.restart()
         }
 
-        function onPositionChanged() {
-            root.pos = player.position
-        }
+        function onPositionChanged() { root.pos = player.position }
 
         function onUpdated() {
             root.pos = player.position
@@ -156,14 +181,8 @@ Window {
         }
     }
 
-    // Short debounce so rapid skipping does not hammer the lyrics service.
-    Timer {
-        id: loadTimer
-        interval: 120
-        onTriggered: root.loadLyrics()
-    }
+    Timer { id: loadTimer; interval: 120; onTriggered: root.loadLyrics() }
 
-    // Only used when the player provides no artwork of its own.
     Timer {
         id: artTimer
         interval: 2200
@@ -173,16 +192,27 @@ Window {
         }
     }
 
-    Timer {
-        id: resetTimer
-        interval: 90
-        onTriggered: root.lyricsResetting = false
-    }
+    Timer { id: resetTimer; interval: 90; onTriggered: root.lyricsResetting = false }
 
     Shortcut { sequence: "Space"; onActivated: player.playPause() }
     Shortcut { sequence: "Left"; onActivated: player.seek(root.pos - 5000) }
     Shortcut { sequence: "Right"; onActivated: player.seek(root.pos + 5000) }
-    Shortcut { sequence: "Escape"; enabled: root.settingsOpen; onActivated: root.settingsOpen = false }
+    Shortcut {
+        sequence: "Escape"
+        enabled: root.settingsOpen || root.libraryOpen
+        onActivated: {
+            if (root.settingsOpen)
+                root.settingsOpen = false
+            else
+                root.libraryOpen = false
+        }
+    }
+
+    function openLibrary() {
+        libraryOpen = true
+        if (spotify.loggedIn && spotify.playlists.length === 0 && !spotify.busy)
+            spotify.loadPlaylists()
+    }
 
     // ========================================================
     // LOGIC
@@ -274,7 +304,7 @@ Window {
         if (data.syncedLyrics) {
             var parsed = parseLyrics(data.syncedLyrics)
             if (parsed.length > 0) {
-                lyricsResetting = true          // jump (don't glide) to the current line
+                lyricsResetting = true
                 lyricLines = parsed
                 plainLyrics = ""
                 instrumental = false
@@ -294,11 +324,9 @@ Window {
             instrumental = true
             return true
         }
-
         return false
     }
 
-    // Best synced match by duration, else the first plain-text result.
     function pickLyrics(list, dur) {
         if (!list || !list.length)
             return null
@@ -321,12 +349,9 @@ Window {
         for (var j = 0; j < list.length; ++j)
             if (list[j].plainLyrics)
                 return list[j]
-
         return null
     }
 
-    // Two requests race in parallel: the exact cached lookup (fast) and a fuzzy
-    // search (handles "- Remastered" style titles). First synced result wins.
     function loadLyrics() {
         if (!player.connected) {
             lyricsLoading = false
@@ -379,7 +404,6 @@ Window {
                 return
             }
 
-            // Last resort: the full lookup (can query external sources, so slower).
             root.request(base + "get?" + qs, function(ok, d) {
                 if (done || key !== root.trackKey)
                     return
@@ -411,7 +435,6 @@ Window {
         })
     }
 
-    // Binary search: last line whose timestamp is <= p.
     function lyricIndexAt(p) {
         var lines = lyricLines
         var lo = 0
@@ -568,6 +591,131 @@ Window {
         Shape {
             anchors.fill: parent
             preferredRendererType: Shape.CurveRenderer
+            visible: g.kind === "shuffle"
+            ShapePath {
+                fillColor: "transparent"; strokeColor: g.color; strokeWidth: 1.8
+                capStyle: ShapePath.RoundCap; joinStyle: ShapePath.RoundJoin
+                startX: 4; startY: 7
+                PathLine { x: 8; y: 7 }
+                PathLine { x: 15; y: 17 }
+                PathLine { x: 19; y: 17 }
+                PathMove { x: 4; y: 17 }
+                PathLine { x: 8; y: 17 }
+                PathLine { x: 15; y: 7 }
+                PathLine { x: 19; y: 7 }
+                PathMove { x: 16.5; y: 4.5 }
+                PathLine { x: 19.5; y: 7 }
+                PathLine { x: 16.5; y: 9.5 }
+                PathMove { x: 16.5; y: 14.5 }
+                PathLine { x: 19.5; y: 17 }
+                PathLine { x: 16.5; y: 19.5 }
+            }
+        }
+
+        Shape {
+            anchors.fill: parent
+            preferredRendererType: Shape.CurveRenderer
+            visible: g.kind === "repeat"
+            ShapePath {
+                fillColor: "transparent"; strokeColor: g.color; strokeWidth: 1.8
+                capStyle: ShapePath.RoundCap; joinStyle: ShapePath.RoundJoin
+                startX: 4.5; startY: 12
+                PathLine { x: 4.5; y: 10 }
+                PathQuad { x: 6.5; y: 8; controlX: 4.5; controlY: 8 }
+                PathLine { x: 18; y: 8 }
+                PathMove { x: 15.5; y: 5.5 }
+                PathLine { x: 18.5; y: 8 }
+                PathLine { x: 15.5; y: 10.5 }
+                PathMove { x: 19.5; y: 12 }
+                PathLine { x: 19.5; y: 14 }
+                PathQuad { x: 17.5; y: 16; controlX: 19.5; controlY: 16 }
+                PathLine { x: 6; y: 16 }
+                PathMove { x: 8.5; y: 13.5 }
+                PathLine { x: 5.5; y: 16 }
+                PathLine { x: 8.5; y: 18.5 }
+            }
+        }
+
+        Shape {
+            anchors.fill: parent
+            preferredRendererType: Shape.CurveRenderer
+            visible: g.kind === "volume"
+            ShapePath {
+                fillColor: g.color; strokeColor: g.color; strokeWidth: 1.4; joinStyle: ShapePath.RoundJoin
+                startX: 4; startY: 10
+                PathLine { x: 8; y: 10 }
+                PathLine { x: 13; y: 6 }
+                PathLine { x: 13; y: 18 }
+                PathLine { x: 8; y: 14 }
+                PathLine { x: 4; y: 14 }
+                PathLine { x: 4; y: 10 }
+            }
+            ShapePath {
+                fillColor: "transparent"; strokeColor: g.color; strokeWidth: 1.6; capStyle: ShapePath.RoundCap
+                startX: 16.54; startY: 8.46
+                PathAngleArc { centerX: 13; centerY: 12; radiusX: 5; radiusY: 5; startAngle: -45; sweepAngle: 90 }
+            }
+            ShapePath {
+                fillColor: "transparent"; strokeColor: g.color; strokeWidth: 1.6; capStyle: ShapePath.RoundCap
+                startX: 18.66; startY: 6.34
+                PathAngleArc { centerX: 13; centerY: 12; radiusX: 8; radiusY: 8; startAngle: -45; sweepAngle: 90 }
+            }
+        }
+
+        Shape {
+            anchors.fill: parent
+            preferredRendererType: Shape.CurveRenderer
+            visible: g.kind === "lyrics"
+            ShapePath {
+                fillColor: "transparent"; strokeColor: g.color; strokeWidth: 2; capStyle: ShapePath.RoundCap
+                startX: 4; startY: 7
+                PathLine { x: 20; y: 7 }
+                PathMove { x: 4; y: 12 }
+                PathLine { x: 14; y: 12 }
+                PathMove { x: 4; y: 17 }
+                PathLine { x: 18; y: 17 }
+            }
+        }
+
+        Shape {
+            anchors.fill: parent
+            preferredRendererType: Shape.CurveRenderer
+            visible: g.kind === "eq"
+            ShapePath {
+                fillColor: "transparent"; strokeColor: g.color; strokeWidth: 2.4; capStyle: ShapePath.RoundCap
+                startX: 6; startY: 19
+                PathLine { x: 6; y: 12 }
+                PathMove { x: 12; y: 19 }
+                PathLine { x: 12; y: 5 }
+                PathMove { x: 18; y: 19 }
+                PathLine { x: 18; y: 9 }
+            }
+        }
+
+        Shape {
+            anchors.fill: parent
+            preferredRendererType: Shape.CurveRenderer
+            visible: g.kind === "list"
+            ShapePath {
+                fillColor: "transparent"; strokeColor: g.color; strokeWidth: 2; capStyle: ShapePath.RoundCap
+                startX: 9; startY: 7
+                PathLine { x: 20; y: 7 }
+                PathMove { x: 9; y: 12 }
+                PathLine { x: 20; y: 12 }
+                PathMove { x: 9; y: 17 }
+                PathLine { x: 20; y: 17 }
+                PathMove { x: 4.5; y: 7 }
+                PathLine { x: 4.6; y: 7 }
+                PathMove { x: 4.5; y: 12 }
+                PathLine { x: 4.6; y: 12 }
+                PathMove { x: 4.5; y: 17 }
+                PathLine { x: 4.6; y: 17 }
+            }
+        }
+
+        Shape {
+            anchors.fill: parent
+            preferredRendererType: Shape.CurveRenderer
             visible: g.kind === "tune"
             ShapePath {
                 fillColor: "transparent"; strokeColor: g.color; strokeWidth: 2; capStyle: ShapePath.RoundCap
@@ -607,6 +755,24 @@ Window {
                 PathLine { x: 6; y: 18 }
             }
         }
+
+        Shape {
+            anchors.fill: parent
+            preferredRendererType: Shape.CurveRenderer
+            visible: g.kind === "refresh"
+            ShapePath {
+                fillColor: "transparent"; strokeColor: g.color; strokeWidth: 2; capStyle: ShapePath.RoundCap
+                startX: 19; startY: 12
+                PathAngleArc { centerX: 12; centerY: 12; radiusX: 7; radiusY: 7; startAngle: 0; sweepAngle: 290 }
+            }
+            ShapePath {
+                fillColor: "transparent"; strokeColor: g.color; strokeWidth: 2
+                capStyle: ShapePath.RoundCap; joinStyle: ShapePath.RoundJoin
+                startX: 14.5; startY: 3.5
+                PathLine { x: 18.5; y: 6.5 }
+                PathLine { x: 14.5; y: 9.5 }
+            }
+        }
     }
 
     component IconButton: Item {
@@ -615,11 +781,11 @@ Window {
         property string kind: "play"
         property real size: 48
         property bool primary: false
+        property bool active: false
+        property color glyphColor: "white"
 
         signal clicked()
 
-        implicitWidth: size
-        implicitHeight: size
         width: size
         height: size
 
@@ -638,8 +804,19 @@ Window {
         Glyph {
             anchors.centerIn: parent
             kind: btn.kind
-            color: btn.primary ? "#0a0b10" : "white"
-            scale: (btn.size * 0.5) / 24
+            color: btn.primary ? "#0a0b10" : (btn.active ? root.ui : btn.glyphColor)
+            scale: (btn.size * (btn.primary ? 0.5 : 0.62)) / 24
+        }
+
+        Rectangle {
+            visible: btn.active && !btn.primary
+            width: 4
+            height: 4
+            radius: 2
+            color: root.ui
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: 2
         }
 
         MouseArea {
@@ -651,8 +828,42 @@ Window {
         }
     }
 
-    // A slider built from a MouseArea: no style plugin, no focus quirks,
-    // and it keeps the drag even when the pointer leaves the track.
+    // Small toolbar toggle (top-right pill)
+    component ToolButton: Item {
+        id: tb
+
+        property string kind: "lyrics"
+        property bool active: false
+
+        signal clicked()
+
+        width: 42
+        height: 32
+
+        Rectangle {
+            anchors.fill: parent
+            radius: 16
+            color: tb.active ? "white" : (tbArea.containsMouse ? "#2effffff" : "transparent")
+
+            Behavior on color { ColorAnimation { duration: 120 } }
+        }
+
+        Glyph {
+            anchors.centerIn: parent
+            kind: tb.kind
+            color: tb.active ? "#101114" : "white"
+            scale: 0.78
+        }
+
+        MouseArea {
+            id: tbArea
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: tb.clicked()
+        }
+    }
+
     component AuraSlider: Item {
         id: s
 
@@ -661,6 +872,7 @@ Window {
         property real value: 0
         property real stepSize: 0
         property bool alwaysKnob: true
+        property color tint: root.accent
 
         readonly property bool pressed: ma.pressed
         readonly property bool hovered: ma.containsMouse
@@ -673,7 +885,6 @@ Window {
         opacity: enabled ? 1.0 : 0.45
 
         Rectangle {
-            id: track
             anchors.verticalCenter: parent.verticalCenter
             width: parent.width
             height: (s.hovered || s.pressed) ? 6 : 4
@@ -686,7 +897,7 @@ Window {
                 width: s.ratio * parent.width
                 height: parent.height
                 radius: parent.radius
-                color: root.accent
+                color: s.tint
             }
         }
 
@@ -724,11 +935,30 @@ Window {
         }
     }
 
-    component SectionLabel: Text {
-        color: root.accent2
-        font.pixelSize: 14
+    component Scrollbar: Rectangle {
+        property Flickable view
+
+        visible: view && view.visibleArea.heightRatio < 1
+        anchors.right: view ? view.right : undefined
+        anchors.rightMargin: 2
+        y: view ? view.y + view.visibleArea.yPosition * view.height : 0
+        width: 4
+        radius: 2
+        height: view ? Math.max(24, view.visibleArea.heightRatio * view.height) : 0
+        color: "#55ffffff"
+    }
+
+    component PageTitle: Text {
+        color: "white"
+        font.pixelSize: 20
         font.weight: Font.DemiBold
-        topPadding: 8
+    }
+
+    component Hint: Text {
+        color: "#7d808d"
+        font.pixelSize: 11
+        wrapMode: Text.WordWrap
+        lineHeight: 1.25
     }
 
     component SettingSlider: Item {
@@ -745,7 +975,7 @@ Window {
         signal edited(real v)
 
         width: parent ? parent.width : 0
-        height: 48
+        height: 46
 
         Text {
             anchors.left: parent.left
@@ -767,6 +997,7 @@ Window {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom
+            tint: root.ui
             from: ctl.from
             to: ctl.to
             stepSize: ctl.stepSize
@@ -784,23 +1015,23 @@ Window {
         signal toggled(bool v)
 
         width: parent ? parent.width : 0
-        height: 32
+        height: 34
 
         Text {
             anchors.left: parent.left
             anchors.verticalCenter: parent.verticalCenter
             text: sw.label
-            color: "#d8d9e0"
+            color: "#e6e7ec"
             font.pixelSize: 13
         }
 
         Rectangle {
-            width: 42
+            width: 44
             height: 24
             radius: 12
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            color: sw.checked ? root.accent : "#33ffffff"
+            color: sw.checked ? root.ui : "#3a3a40"
 
             Behavior on color { ColorAnimation { duration: 150 } }
 
@@ -809,8 +1040,8 @@ Window {
                 height: 18
                 radius: 9
                 y: 3
-                x: sw.checked ? 21 : 3
-                color: sw.checked ? "#0a0b10" : "white"
+                x: sw.checked ? 23 : 3
+                color: sw.checked ? "#07130b" : "#d0d0d6"
 
                 Behavior on x { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
             }
@@ -826,76 +1057,192 @@ Window {
     component Segmented: Item {
         id: seg
 
+        property string label: ""
         property var options: []
         property int current: 0
 
         signal picked(int i)
 
         width: parent ? parent.width : 0
-        height: 34
+        height: 36
 
-        Rectangle {
-            anchors.fill: parent
-            radius: 10
-            color: "#14ffffff"
+        Text {
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            text: seg.label
+            color: "#e6e7ec"
+            font.pixelSize: 13
         }
 
-        Row {
-            anchors.fill: parent
-            anchors.margins: 3
-            spacing: 3
+        Rectangle {
+            id: box
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            height: 32
+            width: seg.options.length * 118 + 8
+            radius: 16
+            color: "#18ffffff"
 
-            Repeater {
-                model: seg.options
+            Row {
+                anchors.fill: parent
+                anchors.margins: 4
+                spacing: 0
 
-                delegate: Rectangle {
-                    required property int index
-                    required property string modelData
+                Repeater {
+                    model: seg.options
 
-                    width: (parent.width - (seg.options.length - 1) * 3) / seg.options.length
-                    height: parent.height
-                    radius: 8
-                    color: index === seg.current ? root.accent : "transparent"
+                    delegate: Rectangle {
+                        required property int index
+                        required property string modelData
 
-                    Behavior on color { ColorAnimation { duration: 140 } }
+                        width: (box.width - 8) / seg.options.length
+                        height: parent.height
+                        radius: 12
+                        color: index === seg.current ? "#3d3d44" : "transparent"
 
-                    Text {
-                        anchors.centerIn: parent
-                        text: parent.modelData
-                        color: parent.index === seg.current ? "#0a0b10" : "#c4c6d0"
-                        font.pixelSize: 13
-                        font.weight: Font.DemiBold
-                    }
+                        Behavior on color { ColorAnimation { duration: 140 } }
 
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: seg.picked(parent.index)
+                        Text {
+                            anchors.centerIn: parent
+                            text: parent.modelData
+                            color: parent.index === seg.current ? "white" : "#9a9da9"
+                            font.pixelSize: 12
+                            font.weight: Font.DemiBold
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: seg.picked(parent.index)
+                        }
                     }
                 }
             }
         }
     }
 
+    component AuraField: Rectangle {
+        id: f
+
+        property alias text: input.text
+        property string placeholder: ""
+
+        signal edited(string t)
+
+        height: 38
+        radius: 10
+        color: "#1affffff"
+        border.width: input.activeFocus ? 1 : 0
+        border.color: root.ui
+
+        TextInput {
+            id: input
+            anchors.fill: parent
+            anchors.leftMargin: 12
+            anchors.rightMargin: 12
+            verticalAlignment: TextInput.AlignVCenter
+            color: "white"
+            font.pixelSize: 13
+            clip: true
+            selectByMouse: true
+            selectionColor: root.ui
+            onTextEdited: f.edited(text)
+        }
+
+        Text {
+            visible: input.text.length === 0
+            anchors.left: parent.left
+            anchors.leftMargin: 12
+            anchors.verticalCenter: parent.verticalCenter
+            text: f.placeholder
+            color: "#6d707c"
+            font.pixelSize: 13
+        }
+    }
+
+    component PillButton: Rectangle {
+        id: pb
+
+        property string label: ""
+        property bool accentFill: false
+
+        signal clicked()
+
+        height: 38
+        width: pbText.implicitWidth + 36
+        radius: 19
+        color: accentFill ? (pbArea.containsMouse ? "#3ee476" : root.ui)
+                          : (pbArea.containsMouse ? "#33ffffff" : "#1fffffff")
+
+        Behavior on color { ColorAnimation { duration: 120 } }
+
+        Text {
+            id: pbText
+            anchors.centerIn: parent
+            text: pb.label
+            color: pb.accentFill ? "#07130b" : "white"
+            font.pixelSize: 13
+            font.weight: Font.DemiBold
+        }
+
+        MouseArea {
+            id: pbArea
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: pb.clicked()
+        }
+    }
+
     // ========================================================
-    // BACKGROUND
+    // LIVE BACKGROUND
     // ========================================================
 
     Item {
         id: bg
         anchors.fill: parent
+        clip: true
 
-        // Pre-blurred cover (done in C++), stretched to fill the window.
-        Image {
-            anchors.fill: parent
-            source: player.backdropUrl
-            fillMode: Image.PreserveAspectCrop
-            smooth: true
-            cache: false
-            asynchronous: true
-            opacity: status === Image.Ready ? root.backgroundArt : 0
+        property real phase: 0
+        readonly property real react: root.liveBackground ? root.bgReact : 0
+        readonly property int imgSize: Math.max(6, Math.round(128 / (1 + root.bgBlur * 1.4)))
 
-            Behavior on opacity { NumberAnimation { duration: 600 } }
+        // The flow speeds up with the music, so the background visibly "breathes".
+        FrameAnimation {
+            running: root.liveBackground && root.visible
+            onTriggered: bg.phase += frameTime * (0.10 + root.bgReact * (viz.energy * 1.8 + viz.beat * 0.9))
+        }
+
+        Repeater {
+            model: 3
+
+            delegate: Image {
+                required property int index
+
+                readonly property real k: index + 1
+                readonly property real kick: 1.0 + bg.react * (viz.bass * 0.12 + viz.beat * 0.07)
+
+                width: bg.width * 1.9
+                height: bg.height * 1.9
+                x: (bg.width - width) / 2 + Math.cos(bg.phase * (0.7 + 0.35 * k) + k * 2.1) * bg.width * 0.10
+                y: (bg.height - height) / 2 + Math.sin(bg.phase * (0.55 + 0.30 * k) + k * 1.3) * bg.height * 0.10
+                rotation: Math.sin(bg.phase * (0.40 + 0.20 * k) + k) * 16 + index * 28
+                scale: kick + index * 0.06
+
+                source: player.backdropUrl
+                sourceSize: Qt.size(bg.imgSize, bg.imgSize)
+                fillMode: Image.PreserveAspectCrop
+                smooth: true
+                asynchronous: true
+                cache: true
+
+                opacity: (status === Image.Ready ? 1 : 0)
+                         * root.backgroundArt
+                         * (index === 0 ? 1.0 : 0.6 - index * 0.14)
+                         * (0.85 + bg.react * viz.energy * 0.5)
+
+                Behavior on opacity { NumberAnimation { duration: 700 } }
+            }
         }
 
         Rectangle {
@@ -904,26 +1251,31 @@ Window {
             opacity: root.backgroundDim
         }
 
-        // Theme colour wash: always visible, so theme changes are obvious.
+        // Colour blobs that swell on every beat
         RadialGlow {
-            anchors.fill: parent
+            width: bg.width
+            height: bg.height
+            x: Math.cos(bg.phase * 0.6) * bg.width * 0.08
+            y: Math.sin(bg.phase * 0.5) * bg.height * 0.08
             tint: root.accent
-            strength: 0.30
-            focusX: 0.08
-            focusY: 0.04
-            radiusScale: 0.85
+            strength: 0.28 + bg.react * viz.beat * 0.30
+            focusX: 0.1
+            focusY: 0.05
+            radiusScale: 0.80 + bg.react * viz.bass * 0.5
         }
 
         RadialGlow {
-            anchors.fill: parent
+            width: bg.width
+            height: bg.height
+            x: Math.sin(bg.phase * 0.55) * bg.width * 0.08
+            y: Math.cos(bg.phase * 0.45) * bg.height * 0.08
             tint: root.accent2
-            strength: 0.22
+            strength: 0.20 + bg.react * viz.beat * 0.25
             focusX: 0.95
             focusY: 0.98
-            radiusScale: 0.7
+            radiusScale: 0.70 + bg.react * viz.bass * 0.5
         }
 
-        // Rises from the bottom with the music.
         Rectangle {
             anchors.left: parent.left
             anchors.right: parent.right
@@ -933,13 +1285,13 @@ Window {
 
             gradient: Gradient {
                 GradientStop { position: 0.0; color: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0) }
-                GradientStop { position: 1.0; color: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.6) }
+                GradientStop { position: 1.0; color: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.55) }
             }
         }
     }
 
     // ========================================================
-    // HEADER
+    // TOP BAR
     // ========================================================
 
     Item {
@@ -947,325 +1299,521 @@ Window {
         anchors.top: parent.top
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.topMargin: 22
-        anchors.leftMargin: 40
-        anchors.rightMargin: 40
-        height: 44
+        anchors.topMargin: 20
+        anchors.leftMargin: 32
+        anchors.rightMargin: 32
+        height: 40
 
         Row {
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 14
+            spacing: 12
 
             Text {
                 anchors.verticalCenter: parent.verticalCenter
                 text: "Aura"
                 color: "white"
-                font.pixelSize: 24
+                font.pixelSize: 22
                 font.weight: Font.DemiBold
                 font.letterSpacing: 0.6
             }
 
             Rectangle {
                 anchors.verticalCenter: parent.verticalCenter
-                height: 26
-                width: pill.width + 24
+                height: 24
+                width: pill.width + 22
                 radius: height / 2
-                color: "#16ffffff"
+                color: "#1cffffff"
 
                 Row {
                     id: pill
                     anchors.centerIn: parent
-                    spacing: 8
+                    spacing: 7
 
                     Rectangle {
-                        width: 8
-                        height: 8
-                        radius: 4
+                        width: 7
+                        height: 7
+                        radius: 3.5
                         anchors.verticalCenter: parent.verticalCenter
                         color: player.connected ? (player.playing ? "#4ade80" : "#fbbf24") : "#6b6e7b"
                     }
 
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
-                        text: player.connected
-                              ? (player.playing ? "Playing" : "Paused")
-                              : "Waiting for Spotify"
+                        text: player.connected ? (player.playing ? "Playing" : "Paused") : "Waiting for Spotify"
                         color: "#c9cbd5"
-                        font.pixelSize: 12
+                        font.pixelSize: 11
                     }
                 }
             }
         }
 
-        IconButton {
+        Rectangle {
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            kind: "tune"
-            size: 42
-            onClicked: root.settingsOpen = true
-        }
-    }
+            width: toolRow.width + 12
+            height: 40
+            radius: 20
+            color: "#4d000000"
+            border.width: 1
+            border.color: "#1affffff"
 
-    // ========================================================
-    // BOTTOM DOCK  (progress + controls)
-    // ========================================================
+            Row {
+                id: toolRow
+                anchors.centerIn: parent
+                spacing: 2
 
-    Item {
-        id: dock
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.bottom: parent.bottom
-        anchors.leftMargin: 40
-        anchors.rightMargin: 40
-        anchors.bottomMargin: 22
-        height: 112
-
-        Text {
-            id: tCur
-            anchors.left: parent.left
-            anchors.verticalCenter: seekBar.verticalCenter
-            width: 48
-            text: root.formatTime(seekBar.pressed ? root.seekPreview : root.pos)
-            color: "#a2a5b3"
-            font.pixelSize: 12
-        }
-
-        Text {
-            id: tTot
-            anchors.right: parent.right
-            anchors.verticalCenter: seekBar.verticalCenter
-            width: 48
-            horizontalAlignment: Text.AlignRight
-            text: root.formatTime(player.length)
-            color: "#a2a5b3"
-            font.pixelSize: 12
-        }
-
-        AuraSlider {
-            id: seekBar
-            anchors.left: tCur.right
-            anchors.right: tTot.left
-            anchors.leftMargin: 8
-            anchors.rightMargin: 8
-            anchors.top: parent.top
-            alwaysKnob: false
-            from: 0
-            to: Math.max(1, player.length)
-            enabled: player.connected && player.length > 0
-            value: pressed ? root.seekPreview : root.pos
-
-            onMoved: (v) => root.seekPreview = v
-            onPressedChanged: {
-                if (!pressed && player.length > 0)
-                    player.seek(root.seekPreview)
-            }
-        }
-
-        Row {
-            anchors.horizontalCenter: parent.horizontalCenter
-            anchors.bottom: parent.bottom
-            spacing: 18
-
-            IconButton {
-                anchors.verticalCenter: parent.verticalCenter
-                kind: "prev"
-                size: 50
-                onClicked: player.previous()
-            }
-
-            IconButton {
-                anchors.verticalCenter: parent.verticalCenter
-                kind: player.playing ? "pause" : "play"
-                size: 68
-                primary: true
-                onClicked: player.playPause()
-            }
-
-            IconButton {
-                anchors.verticalCenter: parent.verticalCenter
-                kind: "next"
-                size: 50
-                onClicked: player.next()
+                ToolButton { kind: "lyrics"; active: root.showLyrics; onClicked: root.showLyrics = !root.showLyrics }
+                ToolButton { kind: "eq"; active: root.showVisualizer; onClicked: root.showVisualizer = !root.showVisualizer }
+                ToolButton { kind: "list"; active: root.libraryOpen; onClicked: { if (root.libraryOpen) root.libraryOpen = false; else root.openLibrary() } }
+                ToolButton { kind: "tune"; active: root.settingsOpen; onClicked: root.settingsOpen = true }
             }
         }
     }
 
     // ========================================================
-    // VISUALIZER  (full width, sits on top of the dock)
+    // VISUALIZER (normal mode: full width along the bottom)
     // ========================================================
 
     Item {
         id: vizArea
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.bottom: dock.top
-        anchors.bottomMargin: 4
-        height: root.showVisualizer ? 100 * root.vizHeight + 10 : 0
+        anchors.bottom: parent.bottom
+        height: (root.showVisualizer && root.vizMode === 0) ? 100 * root.vizHeight + 16 : 0
         visible: height > 1
 
-        Behavior on height { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+        Behavior on height { NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
 
-        readonly property real gap: 3
-        readonly property real sidePad: 40
-        readonly property real barW: Math.max(1, (width - 2 * sidePad - (viz.barCount - 1) * gap) / viz.barCount)
-        readonly property real maxH: Math.max(0, height - 10)
+        readonly property real gap: 5
+        readonly property real sidePad: 26
+        readonly property real barW: Math.max(2, (width - 2 * sidePad - (viz.barCount - 1) * gap) / viz.barCount)
+        readonly property real maxH: Math.max(0, height - 12)
 
+        // ---- bars: pills that rest as dots ----
         Repeater {
-            model: viz.barCount
+            model: root.vizShape === 0 ? viz.barCount : 0
 
-            delegate: Item {
+            delegate: Rectangle {
                 id: bar
 
                 required property int index
 
-                readonly property real t: index / (viz.barCount - 1)
-                readonly property color c: root.mix(root.accent2, root.accent, t)
                 readonly property real v: { viz.frame; return viz.bar(index) }
-                readonly property real pk: { viz.frame; return viz.peak(index) }
-                readonly property real h: Math.max(3, v * vizArea.maxH)
 
                 x: vizArea.sidePad + index * (vizArea.barW + vizArea.gap)
                 width: vizArea.barW
-                height: vizArea.height
+                height: Math.max(vizArea.barW, v * vizArea.maxH)
+                y: vizArea.height - 8 - height
+                radius: width / 2
+                color: root.mix(Qt.rgba(1, 1, 1, 1), root.mix(root.accent2, root.accent, index / (viz.barCount - 1)), 0.45)
+                opacity: 0.45 + Math.min(0.5, v)
+            }
+        }
 
-                Rectangle {
-                    width: parent.width
-                    height: bar.h
-                    y: root.vizStyle === 0 ? parent.height - height : (parent.height - height) / 2
-                    radius: Math.min(width / 2, 4)
+        // ---- wave: smooth filled area ----
+        Shape {
+            id: wave
+            anchors.fill: parent
+            visible: root.vizShape === 1
+            layer.enabled: visible
+            layer.samples: 4
 
-                    gradient: Gradient {
-                        GradientStop { position: 0.0; color: bar.c }
-                        GradientStop { position: 1.0; color: Qt.rgba(bar.c.r, bar.c.g, bar.c.b, 0.35) }
-                    }
+            ShapePath {
+                strokeColor: "transparent"
+                fillGradient: LinearGradient {
+                    x1: 0; y1: 0; x2: 0; y2: vizArea.height
+                    GradientStop { position: 0.0; color: Qt.rgba(1, 1, 1, 0.62) }
+                    GradientStop { position: 1.0; color: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.22) }
                 }
+                PathPolyline { id: waveFill; path: [] }
+            }
 
-                // peak cap
-                Rectangle {
-                    visible: root.vizStyle === 0 && bar.pk > 0.04
-                    width: parent.width
-                    height: 3
-                    radius: 1.5
-                    y: parent.height - Math.max(3, bar.pk * vizArea.maxH) - 6
-                    color: "white"
-                    opacity: 0.8
-                }
+            ShapePath {
+                fillColor: "transparent"
+                strokeColor: Qt.rgba(1, 1, 1, 0.9)
+                strokeWidth: 2
+                joinStyle: ShapePath.RoundJoin
+                PathPolyline { id: waveLine; path: [] }
+            }
+        }
+
+        function rebuildWave() {
+            var W = width
+            var H = height
+            var n = 110
+            var pts = []
+            for (var i = 0; i <= n; ++i) {
+                var f = i / n * (viz.barCount - 1)
+                var i0 = Math.floor(f)
+                var fr = f - i0
+                var a = viz.bar(i0)
+                var b = viz.bar(Math.min(i0 + 1, viz.barCount - 1))
+                var v = a + (b - a) * fr
+                pts.push(Qt.point(W * i / n, H - 4 - v * maxH))
+            }
+            waveLine.path = pts
+            waveFill.path = [Qt.point(0, H)].concat(pts, [Qt.point(W, H)])
+        }
+
+        Connections {
+            target: viz
+            function onFrameChanged() {
+                if (wave.visible)
+                    vizArea.rebuildWave()
             }
         }
     }
 
     // ========================================================
-    // CONTENT  (cover + lyrics)
+    // PLAYER (left) + LYRICS (right)
     // ========================================================
 
     Item {
         id: content
         anchors.top: header.bottom
-        anchors.topMargin: 8
+        anchors.topMargin: 6
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: vizArea.top
-        anchors.leftMargin: 40
-        anchors.rightMargin: 40
-        anchors.bottomMargin: 8
+        anchors.leftMargin: 32
+        anchors.rightMargin: 32
+        anchors.bottomMargin: 10
 
-        // ---------------- artwork + track info ----------------
+        // ---------------- left column ----------------
         Item {
             id: leftCol
             anchors.left: parent.left
             anchors.top: parent.top
             anchors.bottom: parent.bottom
-            width: Math.min(420, content.width * 0.40)
-
-            readonly property real artSize: Math.max(180, Math.min(width, height - 120))
+            width: root.showLyrics ? Math.min(430, content.width * 0.46) : content.width
 
             Column {
+                id: playerCol
                 anchors.centerIn: parent
-                width: leftCol.artSize
-                spacing: 24
+                width: Math.min(360, leftCol.width)
+                spacing: 18
 
+                // cover + circular visualizer
                 Item {
-                    id: coverBox
-                    width: leftCol.artSize
-                    height: width
-                    scale: 1.0 + viz.bass * 0.025
+                    id: coverArea
+                    width: parent.width
+                    height: root.ringMode ? 330 : 250
 
-                    RadialGlow {
-                        width: parent.width * 1.9
+                    Behavior on height { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
+
+                    property real coverSize: root.ringMode ? 176 : 214
+                    readonly property real ringR: coverSize / 2 + 12
+                    readonly property real ringLen: 62
+
+                    Behavior on coverSize { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
+
+                    Item {
+                        id: coverBox
+                        anchors.centerIn: parent
+                        width: coverArea.coverSize
                         height: width
-                        x: (parent.width - width) / 2
-                        y: (parent.height - height) / 2
-                        tint: root.accent
-                        strength: 0.55
-                        radiusScale: 0.5
-                        opacity: Math.min(1, root.glow * (0.8 + viz.bass * 1.4))
-                    }
+                        scale: 1.0 + viz.bass * 0.03
 
-                    // shown while there is no artwork
-                    Rectangle {
-                        anchors.fill: parent
-                        radius: width * 0.075
-                        color: "#14151d"
-                        border.width: 1
-                        border.color: "#1affffff"
-
-                        gradient: Gradient {
-                            GradientStop { position: 0.0; color: Qt.rgba(root.accent2.r, root.accent2.g, root.accent2.b, 0.28) }
-                            GradientStop { position: 1.0; color: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.18) }
+                        RadialGlow {
+                            width: parent.width * 2.0
+                            height: width
+                            x: (parent.width - width) / 2
+                            y: (parent.height - height) / 2
+                            tint: root.accent
+                            strength: 0.55
+                            radiusScale: 0.5
+                            opacity: Math.min(1, root.glow * (0.8 + viz.bass * 1.4))
                         }
 
-                        Text {
-                            anchors.centerIn: parent
-                            text: "♪"
-                            font.pixelSize: parent.width * 0.3
-                            color: "#40ffffff"
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: width * 0.075
+                            color: "#14151d"
+                            border.width: 1
+                            border.color: "#1affffff"
+
+                            gradient: Gradient {
+                                GradientStop { position: 0.0; color: Qt.rgba(root.accent2.r, root.accent2.g, root.accent2.b, 0.28) }
+                                GradientStop { position: 1.0; color: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.18) }
+                            }
+
+                            Text {
+                                anchors.centerIn: parent
+                                text: "♪"
+                                font.pixelSize: parent.width * 0.3
+                                color: "#40ffffff"
+                            }
+                        }
+
+                        Image {
+                            anchors.fill: parent
+                            source: player.coverUrl
+                            sourceSize: Qt.size(640, 640)
+                            fillMode: Image.PreserveAspectFit
+                            smooth: true
+                            mipmap: true
+                            cache: false
+                            asynchronous: true
+                            opacity: status === Image.Ready ? 1 : 0
+
+                            Behavior on opacity { NumberAnimation { duration: 300 } }
                         }
                     }
 
-                    // corners are already rounded in the bitmap
-                    Image {
-                        anchors.fill: parent
-                        source: player.coverUrl
-                        sourceSize: Qt.size(640, 640)
-                        fillMode: Image.PreserveAspectFit
-                        smooth: true
-                        mipmap: true
-                        cache: false
-                        asynchronous: true
-                        opacity: status === Image.Ready ? 1 : 0
+                    // circular bars
+                    Item {
+                        id: ringBars
+                        x: coverArea.width / 2
+                        y: coverArea.height / 2
+                        width: 0
+                        height: 0
+                        visible: root.ringMode && root.vizShape === 0
 
-                        Behavior on opacity { NumberAnimation { duration: 300 } }
+                        Repeater {
+                            model: ringBars.visible ? 64 : 0
+
+                            delegate: Item {
+                                required property int index
+
+                                readonly property int src: index < 32 ? index : 63 - index
+                                readonly property real v: { viz.frame; return (viz.bar(src * 2) + viz.bar(src * 2 + 1)) * 0.5 }
+
+                                width: 0
+                                height: 0
+                                rotation: index * 360 / 64
+
+                                Rectangle {
+                                    width: 5
+                                    height: 5 + parent.v * coverArea.ringLen
+                                    x: -width / 2
+                                    y: -(coverArea.ringR + height)
+                                    radius: 2.5
+                                    color: root.mix(Qt.rgba(1, 1, 1, 1), root.mix(root.accent2, root.accent, parent.src / 31), 0.5)
+                                    opacity: 0.5 + Math.min(0.5, parent.v)
+                                }
+                            }
+                        }
+                    }
+
+                    // circular wave
+                    Shape {
+                        id: ringWave
+                        anchors.fill: parent
+                        visible: root.ringMode && root.vizShape === 1
+                        layer.enabled: visible
+                        layer.samples: 4
+
+                        ShapePath {
+                            fillColor: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.30)
+                            strokeColor: Qt.rgba(1, 1, 1, 0.9)
+                            strokeWidth: 2
+                            joinStyle: ShapePath.RoundJoin
+                            PathPolyline { id: ringPoly; path: [] }
+                        }
+                    }
+
+                    Connections {
+                        target: viz
+                        function onFrameChanged() {
+                            if (!ringWave.visible)
+                                return
+                            var n = 120
+                            var cx = coverArea.width / 2
+                            var cy = coverArea.height / 2
+                            var pts = []
+                            for (var j = 0; j <= n; ++j) {
+                                var t = j / n
+                                var f = (t < 0.5 ? t * 2 : (1 - t) * 2) * (viz.barCount - 1)
+                                var i0 = Math.floor(f)
+                                var fr = f - i0
+                                var a = viz.bar(i0)
+                                var b = viz.bar(Math.min(i0 + 1, viz.barCount - 1))
+                                var v = a + (b - a) * fr
+                                var r = coverArea.ringR + 3 + v * coverArea.ringLen
+                                var ang = t * 2 * Math.PI - Math.PI / 2
+                                pts.push(Qt.point(cx + r * Math.cos(ang), cy + r * Math.sin(ang)))
+                            }
+                            ringPoly.path = pts
+                        }
                     }
                 }
 
+                // title block
                 Column {
                     width: parent.width
-                    spacing: 4
+                    spacing: 5
 
                     Text {
                         width: parent.width
+                        horizontalAlignment: Text.AlignHCenter
                         text: player.connected ? player.title : "Nothing playing"
                         color: "white"
-                        font.pixelSize: 26
+                        font.pixelSize: 24
                         font.weight: Font.Bold
                         elide: Text.ElideRight
                     }
 
                     Text {
                         width: parent.width
+                        horizontalAlignment: Text.AlignHCenter
                         text: player.connected ? player.artist : "Play something in Spotify"
-                        color: "#b4b7c4"
-                        font.pixelSize: 16
+                        color: "#c3c6d2"
+                        font.pixelSize: 15
                         elide: Text.ElideRight
                     }
 
                     Text {
                         width: parent.width
+                        horizontalAlignment: Text.AlignHCenter
                         visible: player.connected && player.album !== ""
                         text: player.album
-                        color: "#7f8290"
-                        font.pixelSize: 13
+                        color: "#858896"
+                        font.pixelSize: 12
                         elide: Text.ElideRight
+                    }
+                }
+
+                // timeline
+                Item {
+                    width: parent.width
+                    height: 24
+
+                    Text {
+                        id: tCur
+                        anchors.left: parent.left
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 40
+                        text: root.formatTime(seekBar.pressed ? root.seekPreview : root.pos)
+                        color: "#aeb1be"
+                        font.pixelSize: 11
+                    }
+
+                    Text {
+                        id: tRem
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 44
+                        horizontalAlignment: Text.AlignRight
+                        text: "-" + root.formatTime(Math.max(0, player.length - (seekBar.pressed ? root.seekPreview : root.pos)))
+                        color: "#aeb1be"
+                        font.pixelSize: 11
+                    }
+
+                    AuraSlider {
+                        id: seekBar
+                        anchors.left: tCur.right
+                        anchors.right: tRem.left
+                        anchors.leftMargin: 6
+                        anchors.rightMargin: 6
+                        anchors.verticalCenter: parent.verticalCenter
+                        tint: "white"
+                        alwaysKnob: false
+                        from: 0
+                        to: Math.max(1, player.length)
+                        enabled: player.connected && player.length > 0
+                        value: pressed ? root.seekPreview : root.pos
+
+                        onMoved: (v) => root.seekPreview = v
+                        onPressedChanged: {
+                            if (!pressed && player.length > 0)
+                                player.seek(root.seekPreview)
+                        }
+                    }
+                }
+
+                // transport
+                Item {
+                    width: parent.width
+                    height: 64
+
+                    Row {
+                        anchors.centerIn: parent
+                        spacing: 12
+
+                        IconButton {
+                            anchors.verticalCenter: parent.verticalCenter
+                            kind: "shuffle"
+                            size: 38
+                            active: player.shuffle
+                            onClicked: player.toggleShuffle()
+                        }
+
+                        IconButton {
+                            anchors.verticalCenter: parent.verticalCenter
+                            kind: "prev"
+                            size: 46
+                            onClicked: player.previous()
+                        }
+
+                        IconButton {
+                            anchors.verticalCenter: parent.verticalCenter
+                            kind: player.playing ? "pause" : "play"
+                            size: 62
+                            primary: true
+                            onClicked: player.playPause()
+                        }
+
+                        IconButton {
+                            anchors.verticalCenter: parent.verticalCenter
+                            kind: "next"
+                            size: 46
+                            onClicked: player.next()
+                        }
+
+                        Item {
+                            width: 38
+                            height: 38
+                            anchors.verticalCenter: parent.verticalCenter
+
+                            IconButton {
+                                anchors.fill: parent
+                                kind: "repeat"
+                                size: 38
+                                active: player.repeatMode > 0
+                                onClicked: player.cycleRepeat()
+                            }
+
+                            Text {
+                                visible: player.repeatMode === 1
+                                anchors.right: parent.right
+                                anchors.rightMargin: 3
+                                anchors.top: parent.top
+                                anchors.topMargin: 2
+                                text: "1"
+                                color: root.ui
+                                font.pixelSize: 10
+                                font.weight: Font.Bold
+                            }
+                        }
+                    }
+                }
+
+                // volume
+                Item {
+                    width: parent.width
+                    height: 26
+
+                    Row {
+                        anchors.centerIn: parent
+                        spacing: 10
+
+                        Glyph {
+                            anchors.verticalCenter: parent.verticalCenter
+                            kind: "volume"
+                            color: "#c3c6d2"
+                            scale: 0.8
+                        }
+
+                        AuraSlider {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 190
+                            tint: "white"
+                            alwaysKnob: false
+                            from: 0
+                            to: 1
+                            value: player.volume
+                            onMoved: (v) => player.volume = v
+                        }
                     }
                 }
             }
@@ -1275,95 +1823,112 @@ Window {
         Item {
             id: lyricsPane
             anchors.left: leftCol.right
-            anchors.leftMargin: 56
+            anchors.leftMargin: 40
             anchors.right: parent.right
             anchors.top: parent.top
             anchors.bottom: parent.bottom
             clip: true
+            visible: root.showLyrics
 
-            // Synced lyrics. Each line is laid out once; only scale/opacity animate,
-            // so nothing re-wraps while the view glides to the next line.
-            Column {
-                id: col
-                width: lyricsPane.width - 12
-                visible: root.showLyrics && root.lyricLines.length > 0
+            // soft pill behind the current line, sliding between lines
+            Item {
+                id: scroller
+                width: lyricsPane.width
 
+                readonly property Item act: (rep.count > 0 && root.currentLyric >= 0) ? rep.itemAt(root.currentLyric) : null
                 readonly property real targetY: {
                     var n = rep.count
                     var it = n > 0 ? rep.itemAt(Math.max(0, root.currentLyric)) : null
-                    return it ? lyricsPane.height * 0.34 - it.y : 0
+                    return it ? lyricsPane.height * 0.36 - it.y : 0
                 }
 
                 y: targetY
 
                 Behavior on y {
                     enabled: !root.lyricsResetting
-                    NumberAnimation { duration: 520; easing.type: Easing.OutCubic }
+                    NumberAnimation { duration: 500; easing.type: Easing.OutCubic }
                 }
 
-                Repeater {
-                    id: rep
-                    model: root.showLyrics ? root.lyricLines.length : 0
+                Rectangle {
+                    id: pillBg
+                    x: 0
+                    width: col.width
+                    y: scroller.act ? scroller.act.y : 0
+                    height: scroller.act ? scroller.act.height : 0
+                    radius: 18
+                    color: "#26ffffff"
+                    opacity: scroller.act ? 1 : 0
 
-                    delegate: Item {
-                        id: ln
+                    Behavior on y { enabled: !root.lyricsResetting; NumberAnimation { duration: 380; easing.type: Easing.OutCubic } }
+                    Behavior on height { enabled: !root.lyricsResetting; NumberAnimation { duration: 380; easing.type: Easing.OutCubic } }
+                    Behavior on opacity { NumberAnimation { duration: 250 } }
+                }
 
-                        required property int index
+                Column {
+                    id: col
+                    width: lyricsPane.width - 14
+                    visible: root.lyricLines.length > 0
 
-                        readonly property var entry: root.lyricLines[index]
-                        readonly property bool active: index === root.currentLyric
-                        readonly property int dist: Math.abs(index - Math.max(0, root.currentLyric))
+                    Repeater {
+                        id: rep
+                        model: root.showLyrics ? root.lyricLines.length : 0
 
-                        property real sc: active ? 1.0 : 0.7
-                        property real bo: active ? 1.0
-                                         : (lineArea.containsMouse ? 0.85
-                                            : Math.max(0.12, root.lyricOpacity - Math.max(0, dist - 1) * 0.06))
+                        delegate: Item {
+                            id: ln
 
-                        Behavior on sc { NumberAnimation { duration: 340; easing.type: Easing.OutCubic } }
-                        Behavior on bo { NumberAnimation { duration: 300 } }
+                            required property int index
 
-                        // fade lines out toward the top and bottom edge of the pane
-                        readonly property real vy: y + col.y
-                        readonly property real fade:
-                            Math.max(0, Math.min(1, (vy + 40) / 120))
-                            * Math.max(0, Math.min(1, (lyricsPane.height - vy) / 140))
+                            readonly property var entry: root.lyricLines[index]
+                            readonly property bool active: index === root.currentLyric
+                            readonly property int dist: Math.abs(index - Math.max(0, root.currentLyric))
 
-                        width: col.width
-                        height: txt.implicitHeight * sc + 8 + 14 * sc
-                        opacity: bo * fade
+                            property real bo: active ? 1.0
+                                             : (lineArea.containsMouse ? 0.85
+                                                : Math.max(0.12, root.lyricOpacity - Math.max(0, dist - 1) * 0.05))
 
-                        Text {
-                            id: txt
-                            width: ln.width
-                            text: (ln.entry && ln.entry.text.length > 0) ? ln.entry.text : "♪"
-                            wrapMode: Text.WordWrap
-                            color: "white"
-                            font.pixelSize: root.lyricSize
-                            font.weight: Font.Bold
-                            lineHeight: 1.08
-                            transformOrigin: Item.TopLeft
-                            scale: ln.sc
-                        }
+                            Behavior on bo { NumberAnimation { duration: 300 } }
 
-                        MouseArea {
-                            id: lineArea
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                if (ln.entry)
-                                    player.seek(Math.max(0, ln.entry.time - root.lyricOffset))
+                            readonly property real vy: y + scroller.y
+                            readonly property real fade:
+                                Math.max(0, Math.min(1, (vy + 40) / 120))
+                                * Math.max(0, Math.min(1, (lyricsPane.height - vy) / 140))
+
+                            width: col.width
+                            height: txt.implicitHeight + 30
+                            opacity: bo * fade
+
+                            Text {
+                                id: txt
+                                x: 18
+                                y: 15
+                                width: ln.width - 36
+                                text: (ln.entry && ln.entry.text.length > 0) ? ln.entry.text : "♪"
+                                wrapMode: Text.WordWrap
+                                color: "white"
+                                font.pixelSize: root.lyricSize
+                                font.weight: Font.Bold
+                                lineHeight: 1.1
+                            }
+
+                            MouseArea {
+                                id: lineArea
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    if (ln.entry)
+                                        player.seek(Math.max(0, ln.entry.time - root.lyricOffset))
+                                }
                             }
                         }
                     }
                 }
             }
 
-            // Unsynced lyrics fallback
             Flickable {
                 id: plainFlick
                 anchors.fill: parent
-                visible: root.showLyrics && root.lyricLines.length === 0 && root.plainLyrics !== ""
+                visible: root.lyricLines.length === 0 && root.plainLyrics !== ""
                 contentWidth: width
                 contentHeight: plainText.implicitHeight + 60
                 boundsBehavior: Flickable.StopAtBounds
@@ -1376,29 +1941,20 @@ Window {
                     text: root.plainLyrics
                     wrapMode: Text.WordWrap
                     color: "#eceef4"
-                    font.pixelSize: 20
+                    font.pixelSize: 19
                     lineHeight: 1.4
                 }
-
-                Rectangle {
-                    visible: plainFlick.visibleArea.heightRatio < 1
-                    x: plainFlick.width - 5
-                    y: plainFlick.visibleArea.yPosition * plainFlick.height
-                    width: 3
-                    radius: 1.5
-                    height: plainFlick.visibleArea.heightRatio * plainFlick.height
-                    color: "#55ffffff"
-                }
             }
+
+            Scrollbar { view: plainFlick }
 
             Text {
                 anchors.centerIn: parent
                 width: parent.width - 40
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.WordWrap
-                visible: !root.showLyrics || (root.lyricLines.length === 0 && root.plainLyrics === "")
-                text: !root.showLyrics ? "Lyrics are turned off in settings"
-                      : !player.connected ? "Lyrics show up here when a song plays"
+                visible: root.lyricLines.length === 0 && root.plainLyrics === ""
+                text: !player.connected ? "Lyrics show up here when a song plays"
                       : root.lyricsLoading ? "Finding lyrics…"
                       : root.instrumental ? "Instrumental"
                       : "No lyrics found for this song"
@@ -1409,16 +1965,488 @@ Window {
     }
 
     // ========================================================
-    // SETTINGS PANEL
+    // SPOTIFY LIBRARY (playlists)
+    // ========================================================
+
+    Rectangle {
+        id: library
+        anchors.fill: parent
+        anchors.margins: 26
+        anchors.topMargin: 72
+        radius: 20
+        color: "#ef0b0c10"
+        border.width: 1
+        border.color: "#1affffff"
+        opacity: root.libraryOpen ? 1 : 0
+        visible: opacity > 0.01
+        scale: root.libraryOpen ? 1.0 : 0.97
+
+        Behavior on opacity { NumberAnimation { duration: 180 } }
+        Behavior on scale { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+
+        MouseArea { anchors.fill: parent }
+
+        // ---- not connected ----
+        Item {
+            anchors.fill: parent
+            visible: !spotify.loggedIn
+
+            Column {
+                anchors.centerIn: parent
+                width: Math.min(480, parent.width - 60)
+                spacing: 14
+
+                Text {
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    text: "Connect Spotify"
+                    color: "white"
+                    font.pixelSize: 24
+                    font.weight: Font.Bold
+                }
+
+                Hint {
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    font.pixelSize: 12
+                    text: "Browse your playlists and start them in the Spotify app. One-time setup: create a free app at "
+                          + "developer.spotify.com/dashboard, add the redirect URI below, then paste its Client ID here."
+                }
+
+                AuraField {
+                    width: parent.width
+                    placeholder: "Spotify Client ID"
+                    text: spotify.clientId
+                    onEdited: (t) => spotify.clientId = t
+                }
+
+                AuraField {
+                    width: parent.width
+                    text: spotify.redirectUri
+                    color: "#10ffffff"
+                    placeholder: ""
+                }
+
+                Item {
+                    width: parent.width
+                    height: 40
+
+                    PillButton {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        label: spotify.busy ? "Waiting for browser…" : "Connect"
+                        accentFill: true
+                        onClicked: spotify.login()
+                    }
+                }
+
+                Text {
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.WordWrap
+                    visible: spotify.message !== ""
+                    text: spotify.message
+                    color: "#ffb4a8"
+                    font.pixelSize: 12
+                }
+            }
+        }
+
+        // ---- connected ----
+        Item {
+            anchors.fill: parent
+            visible: spotify.loggedIn
+
+            // sidebar
+            Rectangle {
+                id: libSide
+                anchors.left: parent.left
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                width: 300
+                radius: 20
+                color: "#99000000"
+
+                Item {
+                    id: libHead
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 18
+                    height: 36
+
+                    Text {
+                        anchors.left: parent.left
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "Playlists"
+                        color: "white"
+                        font.pixelSize: 20
+                        font.weight: Font.Bold
+                    }
+
+                    IconButton {
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        kind: "refresh"
+                        size: 34
+                        onClicked: spotify.loadPlaylists()
+                    }
+                }
+
+                ListView {
+                    id: playlistView
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: libHead.bottom
+                    anchors.bottom: libUser.top
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
+                    anchors.topMargin: 6
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    model: spotify.playlists
+                    spacing: 2
+
+                    delegate: Rectangle {
+                        id: plRow
+
+                        required property var modelData
+
+                        readonly property bool selected: root.selectedPlaylist && root.selectedPlaylist.id === modelData.id
+
+                        width: playlistView.width
+                        height: 58
+                        radius: 12
+                        color: selected ? "#26ffffff" : (plArea.containsMouse ? "#14ffffff" : "transparent")
+
+                        Behavior on color { ColorAnimation { duration: 100 } }
+
+                        Rectangle {
+                            id: plCover
+                            x: 8
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 42
+                            height: 42
+                            radius: 8
+                            color: "#22242c"
+
+                            Image {
+                                anchors.fill: parent
+                                source: plRow.modelData.image
+                                sourceSize: Qt.size(96, 96)
+                                fillMode: Image.PreserveAspectCrop
+                                asynchronous: true
+                            }
+                        }
+
+                        Column {
+                            anchors.left: plCover.right
+                            anchors.leftMargin: 12
+                            anchors.right: parent.right
+                            anchors.rightMargin: 8
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 2
+
+                            Text {
+                                width: parent.width
+                                text: plRow.modelData.name
+                                color: "white"
+                                font.pixelSize: 13
+                                font.weight: Font.DemiBold
+                                elide: Text.ElideRight
+                            }
+
+                            Text {
+                                width: parent.width
+                                text: plRow.modelData.count + " songs · " + plRow.modelData.owner
+                                color: "#8a8d9b"
+                                font.pixelSize: 11
+                                elide: Text.ElideRight
+                            }
+                        }
+
+                        MouseArea {
+                            id: plArea
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                root.selectedPlaylist = plRow.modelData
+                                spotify.loadTracks(plRow.modelData.id)
+                            }
+                        }
+                    }
+                }
+
+                Scrollbar { view: playlistView }
+
+                Item {
+                    id: libUser
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    anchors.margins: 16
+                    height: 40
+
+                    Text {
+                        anchors.left: parent.left
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: parent.width - 90
+                        text: spotify.userName
+                        color: "#c9cbd5"
+                        font.pixelSize: 12
+                        elide: Text.ElideRight
+                    }
+
+                    PillButton {
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        height: 30
+                        label: "Log out"
+                        onClicked: {
+                            root.selectedPlaylist = null
+                            spotify.logout()
+                        }
+                    }
+                }
+            }
+
+            // main pane
+            Item {
+                anchors.left: libSide.right
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.bottom: parent.bottom
+                anchors.leftMargin: 18
+                anchors.rightMargin: 18
+
+                IconButton {
+                    id: libClose
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.topMargin: 16
+                    kind: "close"
+                    size: 36
+                    onClicked: root.libraryOpen = false
+                }
+
+                Text {
+                    anchors.centerIn: parent
+                    width: parent.width - 60
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.WordWrap
+                    visible: !root.selectedPlaylist
+                    text: spotify.busy ? "Loading…" : (spotify.message !== "" ? spotify.message : "Pick a playlist on the left")
+                    color: "#80ffffff"
+                    font.pixelSize: 16
+                }
+
+                Item {
+                    anchors.fill: parent
+                    visible: !!root.selectedPlaylist
+
+                    Item {
+                        id: plHeader
+                        anchors.left: parent.left
+                        anchors.right: libClose.left
+                        anchors.top: parent.top
+                        anchors.topMargin: 18
+                        height: 84
+
+                        Rectangle {
+                            id: bigCover
+                            width: 84
+                            height: 84
+                            radius: 12
+                            color: "#22242c"
+
+                            Image {
+                                anchors.fill: parent
+                                source: root.selectedPlaylist ? root.selectedPlaylist.image : ""
+                                sourceSize: Qt.size(240, 240)
+                                fillMode: Image.PreserveAspectCrop
+                                asynchronous: true
+                            }
+                        }
+
+                        Column {
+                            anchors.left: bigCover.right
+                            anchors.leftMargin: 18
+                            anchors.right: playAll.left
+                            anchors.rightMargin: 12
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 4
+
+                            Text {
+                                width: parent.width
+                                text: root.selectedPlaylist ? root.selectedPlaylist.name : ""
+                                color: "white"
+                                font.pixelSize: 24
+                                font.weight: Font.Bold
+                                elide: Text.ElideRight
+                            }
+
+                            Text {
+                                width: parent.width
+                                text: root.selectedPlaylist ? (root.selectedPlaylist.count + " songs · " + root.selectedPlaylist.owner) : ""
+                                color: "#9a9da9"
+                                font.pixelSize: 12
+                                elide: Text.ElideRight
+                            }
+                        }
+
+                        PillButton {
+                            id: playAll
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            label: "Play"
+                            accentFill: true
+                            onClicked: spotify.playContext(root.selectedPlaylist.uri)
+                        }
+                    }
+
+                    ListView {
+                        id: trackView
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: plHeader.bottom
+                        anchors.bottom: libStatus.top
+                        anchors.topMargin: 12
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+                        model: spotify.tracks
+
+                        delegate: Rectangle {
+                            id: trRow
+
+                            required property var modelData
+                            required property int index
+
+                            width: trackView.width
+                            height: 54
+                            radius: 10
+                            color: trArea.containsMouse ? "#1affffff" : "transparent"
+
+                            Behavior on color { ColorAnimation { duration: 100 } }
+
+                            Text {
+                                id: trNum
+                                anchors.left: parent.left
+                                anchors.leftMargin: 10
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 26
+                                horizontalAlignment: Text.AlignHCenter
+                                text: trRow.index + 1
+                                color: "#7d808d"
+                                font.pixelSize: 12
+                            }
+
+                            Rectangle {
+                                id: trCover
+                                anchors.left: trNum.right
+                                anchors.leftMargin: 8
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 38
+                                height: 38
+                                radius: 6
+                                color: "#22242c"
+
+                                Image {
+                                    anchors.fill: parent
+                                    source: trRow.modelData.image
+                                    sourceSize: Qt.size(96, 96)
+                                    fillMode: Image.PreserveAspectCrop
+                                    asynchronous: true
+                                }
+                            }
+
+                            Column {
+                                anchors.left: trCover.right
+                                anchors.leftMargin: 12
+                                anchors.right: trTime.left
+                                anchors.rightMargin: 10
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 2
+
+                                Text {
+                                    width: parent.width
+                                    text: trRow.modelData.name
+                                    color: "white"
+                                    font.pixelSize: 13
+                                    font.weight: Font.DemiBold
+                                    elide: Text.ElideRight
+                                }
+
+                                Text {
+                                    width: parent.width
+                                    text: trRow.modelData.artist
+                                    color: "#8a8d9b"
+                                    font.pixelSize: 11
+                                    elide: Text.ElideRight
+                                }
+                            }
+
+                            Text {
+                                id: trTime
+                                anchors.right: parent.right
+                                anchors.rightMargin: 14
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: root.formatTime(trRow.modelData.duration)
+                                color: "#7d808d"
+                                font.pixelSize: 12
+                            }
+
+                            MouseArea {
+                                id: trArea
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: spotify.playContext(root.selectedPlaylist.uri, trRow.modelData.uri)
+                            }
+                        }
+                    }
+
+                    Scrollbar { view: trackView }
+
+                    Text {
+                        anchors.centerIn: trackView
+                        width: trackView.width - 60
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.WordWrap
+                        visible: spotify.loadingTracks || (spotify.tracks.length === 0 && spotify.tracksMessage !== "")
+                        text: spotify.loadingTracks ? "Loading songs…" : spotify.tracksMessage
+                        color: "#80ffffff"
+                        font.pixelSize: 14
+                    }
+
+                    Text {
+                        id: libStatus
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        anchors.bottomMargin: 10
+                        height: visible ? implicitHeight : 0
+                        visible: spotify.message !== ""
+                        wrapMode: Text.WordWrap
+                        text: spotify.message
+                        color: "#ffcf9e"
+                        font.pixelSize: 12
+                    }
+                }
+            }
+        }
+    }
+
+    // ========================================================
+    // SETTINGS DIALOG
     // ========================================================
 
     Rectangle {
         anchors.fill: parent
-        color: "#99000000"
+        color: "#a6000000"
         opacity: root.settingsOpen ? 1 : 0
         visible: opacity > 0.01
 
-        Behavior on opacity { NumberAnimation { duration: 200 } }
+        Behavior on opacity { NumberAnimation { duration: 180 } }
 
         MouseArea {
             anchors.fill: parent
@@ -1427,226 +2455,504 @@ Window {
     }
 
     Rectangle {
-        id: panel
-        width: Math.min(360, root.width)
-        height: parent.height
-        x: root.settingsOpen ? parent.width - width : parent.width
-        color: "#f50e0f15"
+        id: dialog
+        anchors.centerIn: parent
+        width: Math.min(800, root.width - 70)
+        height: Math.min(560, root.height - 70)
+        radius: 18
+        color: "#0e0e11"
         border.width: 1
-        border.color: "#1affffff"
+        border.color: "#22ffffff"
+        opacity: root.settingsOpen ? 1 : 0
+        visible: opacity > 0.01
+        scale: root.settingsOpen ? 1.0 : 0.96
 
-        Behavior on x { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
+        Behavior on opacity { NumberAnimation { duration: 180 } }
+        Behavior on scale { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
 
-        // swallow clicks that miss a control
         MouseArea { anchors.fill: parent }
 
-        Flickable {
-            id: panelFlick
-            anchors.fill: parent
-            contentWidth: width
-            contentHeight: panelCol.height + 56
-            boundsBehavior: Flickable.StopAtBounds
-            clip: true
+        // sidebar
+        Rectangle {
+            id: dSide
+            anchors.left: parent.left
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            width: 190
+            radius: 18
+            color: "#060608"
 
             Column {
-                id: panelCol
-                x: 24
-                y: 20
-                width: panel.width - 48
-                spacing: 14
-
-                Item {
-                    width: parent.width
-                    height: 40
-
-                    Text {
-                        anchors.left: parent.left
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: "Settings"
-                        color: "white"
-                        font.pixelSize: 22
-                        font.weight: Font.DemiBold
-                    }
-
-                    IconButton {
-                        anchors.right: parent.right
-                        anchors.verticalCenter: parent.verticalCenter
-                        kind: "close"
-                        size: 36
-                        onClicked: root.settingsOpen = false
-                    }
-                }
-
-                SectionLabel { text: "Look" }
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 14
+                anchors.topMargin: 22
+                spacing: 4
 
                 Text {
-                    text: "Color theme  (first swatch follows the album art)"
-                    color: "#d8d9e0"
-                    font.pixelSize: 13
+                    text: "Settings"
+                    color: "white"
+                    font.pixelSize: 18
+                    font.weight: Font.Bold
+                    leftPadding: 6
+                    bottomPadding: 10
                 }
 
-                Row {
-                    spacing: 10
+                Repeater {
+                    model: ["Visualizer", "Background", "Lyrics", "Appearance", "Spotify", "About"]
 
-                    Repeater {
-                        model: root.themes.length + 1
+                    delegate: Rectangle {
+                        required property int index
+                        required property string modelData
 
-                        delegate: Rectangle {
-                            id: swatch
+                        width: parent.width
+                        height: 40
+                        radius: 12
+                        color: index === root.settingsPage ? "#2a2a2f" : (navArea.containsMouse ? "#17171b" : "transparent")
 
-                            required property int index
+                        Behavior on color { ColorAnimation { duration: 100 } }
 
-                            readonly property color ca: index === 0 ? root.autoA : root.themes[index - 1].a
-                            readonly property color cb: index === 0 ? root.autoB : root.themes[index - 1].b
+                        Rectangle {
+                            visible: parent.index === root.settingsPage
+                            width: 3
+                            height: 18
+                            radius: 1.5
+                            color: root.ui
+                            anchors.left: parent.left
+                            anchors.leftMargin: 8
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
 
-                            width: 34
-                            height: 34
-                            radius: 17
-                            border.width: index === root.themeIndex ? 2 : 0
-                            border.color: "white"
+                        Text {
+                            anchors.left: parent.left
+                            anchors.leftMargin: 22
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: parent.modelData
+                            color: parent.index === root.settingsPage ? "white" : "#a3a6b2"
+                            font.pixelSize: 13
+                            font.weight: Font.DemiBold
+                        }
 
-                            gradient: Gradient {
-                                orientation: Gradient.Horizontal
-                                GradientStop { position: 0.0; color: swatch.cb }
-                                GradientStop { position: 1.0; color: swatch.ca }
-                            }
-
-                            Text {
-                                visible: swatch.index === 0
-                                anchors.centerIn: parent
-                                text: "A"
-                                color: "#0a0b10"
-                                font.pixelSize: 13
-                                font.weight: Font.Bold
-                            }
-
-                            MouseArea {
-                                anchors.fill: parent
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: root.themeIndex = swatch.index
-                            }
+                        MouseArea {
+                            id: navArea
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.settingsPage = parent.index
                         }
                     }
                 }
+            }
+        }
 
-                SettingSlider {
-                    label: "Background artwork"
-                    value: root.backgroundArt
-                    from: 0; to: 1
-                    onEdited: (v) => root.backgroundArt = v
+        IconButton {
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.margins: 12
+            kind: "close"
+            size: 34
+            onClicked: root.settingsOpen = false
+        }
+
+        // pages
+        Item {
+            id: pages
+            anchors.left: dSide.right
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            anchors.leftMargin: 28
+            anchors.rightMargin: 28
+            anchors.topMargin: 22
+            anchors.bottomMargin: 18
+
+            // ---------- Visualizer ----------
+            Flickable {
+                anchors.fill: parent
+                visible: root.settingsPage === 0
+                contentWidth: width
+                contentHeight: vizCol.height + 20
+                boundsBehavior: Flickable.StopAtBounds
+                clip: true
+
+                Column {
+                    id: vizCol
+                    width: parent.width - 8
+                    spacing: 12
+
+                    PageTitle { text: "Visualizer" }
+
+                    SettingSwitch {
+                        label: "Show audio visualizer"
+                        checked: root.showVisualizer
+                        onToggled: (v) => root.showVisualizer = v
+                    }
+
+                    Segmented {
+                        label: "Style"
+                        options: ["Normal", "Circular"]
+                        current: root.vizMode
+                        onPicked: (i) => root.vizMode = i
+                    }
+
+                    Segmented {
+                        label: "Shape"
+                        options: ["Bars", "Wave"]
+                        current: root.vizShape
+                        onPicked: (i) => root.vizShape = i
+                    }
+
+                    Segmented {
+                        label: "Reacts to"
+                        options: ["Spotify only", "All system audio"]
+                        current: root.vizSource
+                        onPicked: (i) => root.vizSource = i
+                    }
+
+                    SettingSlider {
+                        label: "Sensitivity"
+                        value: root.vizSens
+                        from: 25; to: 400
+                        stepSize: 5
+                        decimals: 0
+                        suffix: "%"
+                        onEdited: (v) => root.vizSens = v
+                    }
+
+                    SettingSlider {
+                        label: "Bass boost"
+                        value: root.vizBass
+                        from: 0; to: 4
+                        onEdited: (v) => root.vizBass = v
+                    }
+
+                    SettingSlider {
+                        label: "Smoothing"
+                        value: root.vizSmoothing
+                        from: 0; to: 0.95
+                        onEdited: (v) => root.vizSmoothing = v
+                    }
+
+                    SettingSlider {
+                        label: "Height (normal style)"
+                        value: root.vizHeight
+                        from: 0.4; to: 1.6
+                        onEdited: (v) => root.vizHeight = v
+                    }
+
+                    Hint {
+                        width: parent.width
+                        text: "Status: " + viz.status + ". The visualizer is decoration only: it listens to a copy of Spotify's "
+                              + "audio and never changes playback or sound quality. It runs about 60 times a second while music plays."
+                    }
                 }
+            }
 
-                SettingSlider {
-                    label: "Background darkness"
-                    value: root.backgroundDim
-                    from: 0; to: 0.9
-                    onEdited: (v) => root.backgroundDim = v
+            // ---------- Background ----------
+            Flickable {
+                anchors.fill: parent
+                visible: root.settingsPage === 1
+                contentWidth: width
+                contentHeight: bgCol.height + 20
+                boundsBehavior: Flickable.StopAtBounds
+                clip: true
+
+                Column {
+                    id: bgCol
+                    width: parent.width - 8
+                    spacing: 12
+
+                    PageTitle { text: "Background" }
+
+                    SettingSwitch {
+                        label: "Live background"
+                        checked: root.liveBackground
+                        onToggled: (v) => root.liveBackground = v
+                    }
+
+                    SettingSlider {
+                        label: "Blur"
+                        value: root.bgBlur
+                        from: 0; to: 10
+                        stepSize: 1
+                        decimals: 0
+                        onEdited: (v) => root.bgBlur = v
+                    }
+
+                    SettingSlider {
+                        label: "Reactivity"
+                        value: root.bgReact * 100
+                        from: 0; to: 300
+                        stepSize: 5
+                        decimals: 0
+                        suffix: "%"
+                        onEdited: (v) => root.bgReact = v / 100
+                    }
+
+                    SettingSlider {
+                        label: "Artwork strength"
+                        value: root.backgroundArt
+                        from: 0; to: 1
+                        onEdited: (v) => root.backgroundArt = v
+                    }
+
+                    SettingSlider {
+                        label: "Darkness"
+                        value: root.backgroundDim
+                        from: 0; to: 0.9
+                        onEdited: (v) => root.backgroundDim = v
+                    }
+
+                    SettingSlider {
+                        label: "Glow"
+                        value: root.glow
+                        from: 0; to: 1
+                        onEdited: (v) => root.glow = v
+                    }
+
+                    Hint {
+                        width: parent.width
+                        text: "The live background drifts and pulses with the music. Turn it off for a still blurred cover. "
+                              + "Reactivity controls how strongly bass and beats move it."
+                    }
                 }
+            }
 
-                SettingSlider {
-                    label: "Glow"
-                    value: root.glow
-                    from: 0; to: 1
-                    onEdited: (v) => root.glow = v
+            // ---------- Lyrics ----------
+            Flickable {
+                anchors.fill: parent
+                visible: root.settingsPage === 2
+                contentWidth: width
+                contentHeight: lyCol.height + 20
+                boundsBehavior: Flickable.StopAtBounds
+                clip: true
+
+                Column {
+                    id: lyCol
+                    width: parent.width - 8
+                    spacing: 12
+
+                    PageTitle { text: "Lyrics" }
+
+                    SettingSwitch {
+                        label: "Show lyrics"
+                        checked: root.showLyrics
+                        onToggled: (v) => root.showLyrics = v
+                    }
+
+                    SettingSlider {
+                        label: "Text size"
+                        value: root.lyricSize
+                        from: 18; to: 44
+                        decimals: 0
+                        onEdited: (v) => root.lyricSize = v
+                    }
+
+                    SettingSlider {
+                        label: "Other lines brightness"
+                        value: root.lyricOpacity
+                        from: 0.1; to: 0.8
+                        onEdited: (v) => root.lyricOpacity = v
+                    }
+
+                    SettingSlider {
+                        label: "Sync offset"
+                        value: root.lyricOffset
+                        from: -3000; to: 3000
+                        stepSize: 50
+                        decimals: 0
+                        suffix: " ms"
+                        onEdited: (v) => root.lyricOffset = v
+                    }
+
+                    Hint {
+                        width: parent.width
+                        text: "Raise the offset if lyrics arrive late, lower it if they come early. "
+                              + "Click any lyric line to jump to it."
+                    }
                 }
+            }
 
-                SectionLabel { text: "Visualizer" }
+            // ---------- Appearance ----------
+            Flickable {
+                anchors.fill: parent
+                visible: root.settingsPage === 3
+                contentWidth: width
+                contentHeight: apCol.height + 20
+                boundsBehavior: Flickable.StopAtBounds
+                clip: true
 
-                SettingSwitch {
-                    label: "Show visualizer"
-                    checked: root.showVisualizer
-                    onToggled: (v) => root.showVisualizer = v
-                }
+                Column {
+                    id: apCol
+                    width: parent.width - 8
+                    spacing: 14
 
-                Segmented {
-                    options: ["Bars", "Mirrored"]
-                    current: root.vizStyle
-                    onPicked: (i) => root.vizStyle = i
-                }
-
-                SettingSlider {
-                    label: "Height"
-                    value: root.vizHeight
-                    from: 0.4; to: 1.6
-                    onEdited: (v) => root.vizHeight = v
-                }
-
-                SettingSlider {
-                    label: "Sensitivity"
-                    value: root.vizGain
-                    from: 0.25; to: 4
-                    onEdited: (v) => root.vizGain = v
-                }
-
-                SettingSlider {
-                    label: "Bass boost"
-                    value: root.vizBass
-                    from: 0; to: 4
-                    onEdited: (v) => root.vizBass = v
-                }
-
-                SettingSlider {
-                    label: "Smoothing"
-                    value: root.vizSmoothing
-                    from: 0; to: 0.95
-                    onEdited: (v) => root.vizSmoothing = v
-                }
-
-                SectionLabel { text: "Lyrics" }
-
-                SettingSwitch {
-                    label: "Show lyrics"
-                    checked: root.showLyrics
-                    onToggled: (v) => root.showLyrics = v
-                }
-
-                SettingSlider {
-                    label: "Text size"
-                    value: root.lyricSize
-                    from: 24; to: 56
-                    decimals: 0
-                    onEdited: (v) => root.lyricSize = v
-                }
-
-                SettingSlider {
-                    label: "Other lines brightness"
-                    value: root.lyricOpacity
-                    from: 0.1; to: 0.8
-                    onEdited: (v) => root.lyricOpacity = v
-                }
-
-                SettingSlider {
-                    label: "Sync offset (raise if lyrics come late)"
-                    value: root.lyricOffset
-                    from: -3000; to: 3000
-                    stepSize: 50
-                    decimals: 0
-                    suffix: " ms"
-                    onEdited: (v) => root.lyricOffset = v
-                }
-
-                Rectangle {
-                    width: parent.width
-                    height: 42
-                    radius: 10
-                    color: resetArea.containsMouse ? "#2effffff" : "#16ffffff"
-
-                    Behavior on color { ColorAnimation { duration: 120 } }
+                    PageTitle { text: "Appearance" }
 
                     Text {
-                        anchors.centerIn: parent
-                        text: "Reset to defaults"
-                        color: "white"
+                        text: "Colour theme"
+                        color: "#e6e7ec"
                         font.pixelSize: 13
+                    }
+
+                    Row {
+                        spacing: 12
+
+                        Repeater {
+                            model: root.themes.length + 1
+
+                            delegate: Rectangle {
+                                id: swatch
+
+                                required property int index
+
+                                readonly property color ca: index === 0 ? root.autoA : root.themes[index - 1].a
+                                readonly property color cb: index === 0 ? root.autoB : root.themes[index - 1].b
+
+                                width: 40
+                                height: 40
+                                radius: 20
+                                border.width: index === root.themeIndex ? 2 : 0
+                                border.color: "white"
+
+                                gradient: Gradient {
+                                    orientation: Gradient.Horizontal
+                                    GradientStop { position: 0.0; color: swatch.cb }
+                                    GradientStop { position: 1.0; color: swatch.ca }
+                                }
+
+                                Text {
+                                    visible: swatch.index === 0
+                                    anchors.centerIn: parent
+                                    text: "A"
+                                    color: "#0a0b10"
+                                    font.pixelSize: 14
+                                    font.weight: Font.Bold
+                                }
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.themeIndex = swatch.index
+                                }
+                            }
+                        }
+                    }
+
+                    Hint {
+                        width: parent.width
+                        text: "\"A\" follows the colours of the current album cover. The theme colours the visualizer, glow and background light."
+                    }
+
+                    PillButton {
+                        label: "Reset all settings"
+                        onClicked: root.resetDefaults()
+                    }
+                }
+            }
+
+            // ---------- Spotify ----------
+            Flickable {
+                anchors.fill: parent
+                visible: root.settingsPage === 4
+                contentWidth: width
+                contentHeight: spCol.height + 20
+                boundsBehavior: Flickable.StopAtBounds
+                clip: true
+
+                Column {
+                    id: spCol
+                    width: parent.width - 8
+                    spacing: 12
+
+                    PageTitle { text: "Spotify" }
+
+                    Text {
+                        text: spotify.loggedIn ? ("Connected as " + spotify.userName) : "Not connected"
+                        color: spotify.loggedIn ? root.ui : "#a3a6b2"
+                        font.pixelSize: 14
                         font.weight: Font.DemiBold
                     }
 
-                    MouseArea {
-                        id: resetArea
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: root.resetDefaults()
+                    Text { text: "Client ID"; color: "#e6e7ec"; font.pixelSize: 13 }
+
+                    AuraField {
+                        width: parent.width
+                        placeholder: "Spotify Client ID"
+                        text: spotify.clientId
+                        onEdited: (t) => spotify.clientId = t
+                    }
+
+                    Text { text: "Redirect URI to add in your Spotify app"; color: "#e6e7ec"; font.pixelSize: 13 }
+
+                    AuraField {
+                        width: parent.width
+                        text: spotify.redirectUri
+                        color: "#10ffffff"
+                    }
+
+                    Row {
+                        spacing: 10
+
+                        PillButton {
+                            label: spotify.loggedIn ? "Reconnect" : "Connect"
+                            accentFill: true
+                            onClicked: spotify.login()
+                        }
+
+                        PillButton {
+                            visible: spotify.loggedIn
+                            label: "Log out"
+                            onClicked: spotify.logout()
+                        }
+                    }
+
+                    Text {
+                        width: parent.width
+                        visible: spotify.message !== ""
+                        wrapMode: Text.WordWrap
+                        text: spotify.message
+                        color: "#ffcf9e"
+                        font.pixelSize: 12
+                    }
+
+                    Hint {
+                        width: parent.width
+                        text: "Aura controls the Spotify app you already have open: playing a playlist here starts it there, "
+                              + "which needs Spotify Premium. Spotify only shares the songs of playlists you own or collaborate on, "
+                              + "but you can still play any playlist. Your login token is kept on this PC only."
+                    }
+                }
+            }
+
+            // ---------- About ----------
+            Flickable {
+                anchors.fill: parent
+                visible: root.settingsPage === 5
+                contentWidth: width
+                contentHeight: abCol.height + 20
+                boundsBehavior: Flickable.StopAtBounds
+                clip: true
+
+                Column {
+                    id: abCol
+                    width: parent.width - 8
+                    spacing: 12
+
+                    PageTitle { text: "About" }
+
+                    Text {
+                        text: "Aura 1.2"
+                        color: "#e6e7ec"
+                        font.pixelSize: 14
+                    }
+
+                    Hint {
+                        width: parent.width
+                        text: "A lyrics and visualizer companion for Spotify on Windows. Track info comes from the Windows media "
+                              + "session, lyrics from LRCLIB. If something looks wrong, the log file is in "
+                              + "%LOCALAPPDATA%\\Aura\\aura.log."
                     }
                 }
             }
