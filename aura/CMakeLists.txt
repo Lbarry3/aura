@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 
 project(Aura
-    VERSION 1.1
+    VERSION 1.2
     LANGUAGES CXX
 )
 
@@ -12,9 +12,9 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 
+# Quick Controls is no longer used: the UI is fully custom.
 find_package(Qt6 6.8 REQUIRED COMPONENTS
     Quick
-    QuickControls2
     Network
 )
 
@@ -35,7 +35,6 @@ qt_add_qml_module(aura
 target_link_libraries(aura
     PRIVATE
         Qt6::Quick
-        Qt6::QuickControls2
         Qt6::Network
 )
 
@@ -46,7 +45,9 @@ if(WIN32)
     target_link_libraries(aura
         PRIVATE
             windowsapp   # C++/WinRT (media session)
-            ole32        # WASAPI / COM
+            ole32        # COM
+            winmm        # timeBeginPeriod (steady visualizer frame rate)
+            mmdevapi     # ActivateAudioInterfaceAsync (per-app audio capture)
     )
 
     target_compile_definitions(aura
@@ -57,7 +58,7 @@ if(WIN32)
     )
 
     if(MSVC)
-        target_compile_options(aura PRIVATE /EHsc /permissive- /utf-8 /Zc:__cplusplus)
+        target_compile_options(aura PRIVATE /EHsc /permissive- /utf-8 /Zc:__cplusplus /MP)
     endif()
 endif()
 
