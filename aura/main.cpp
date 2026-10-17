@@ -181,7 +181,8 @@ static std::vector<ComPtr<ISimpleAudioVolume>> spotifyVolumes()
 struct ArtImages
 {
     QImage cover;      // rounded square, shown next to the lyrics
-    QImage backdrop;   // tiny, pre-blurred, used as the window background
+    QImage backdrop;   // small, lightly blurred, used as the window background
+    QImage backdropSoft; // same picture, heavily blurred (the Blur setting fades between the two)
     QColor accent;     // dominant vivid colour (invalid for greyscale art)
 };
 
@@ -304,8 +305,14 @@ static ArtImages process(const QImage &src)
 
     QImage backdrop = square.scaled(128, 128, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
                           .convertToFormat(QImage::Format_RGB32);
-    boxBlur(backdrop, 2, 2);
+    boxBlur(backdrop, 3, 2);
     out.backdrop = backdrop;
+
+    // Heavy blur is done small and scaled back up, so it stays smooth (no visible blocks).
+    QImage soft = square.scaled(40, 40, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                      .convertToFormat(QImage::Format_RGB32);
+    boxBlur(soft, 4, 3);
+    out.backdropSoft = soft.scaled(128, 128, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
 
     return out;
 }
@@ -317,6 +324,7 @@ struct ArtStore
     QMutex mutex;
     QImage cover;
     QImage backdrop;
+    QImage backdropSoft;
 };
 
 class ArtProvider : public QQuickImageProvider
@@ -334,7 +342,12 @@ public:
         QImage img;
         {
             QMutexLocker lock(&m_store->mutex);
-            img = id.startsWith(QLatin1String("bg")) ? m_store->backdrop : m_store->cover;
+            if (id.startsWith(QLatin1String("bgsoft")))
+                img = m_store->backdropSoft;
+            else if (id.startsWith(QLatin1String("bg")))
+                img = m_store->backdrop;
+            else
+                img = m_store->cover;
         }
 
         if (img.isNull()) {
@@ -614,6 +627,7 @@ public:
                 QMutexLocker lock(&m_art->mutex);
                 m_art->cover = imgs.cover;
                 m_art->backdrop = imgs.backdrop;
+                m_art->backdropSoft = imgs.backdropSoft;
             }
             applyArtUrls(key, imgs.accent);
         });
@@ -725,6 +739,7 @@ private:
             QMutexLocker lock(&m_art->mutex);
             m_art->cover = imgs.cover;
             m_art->backdrop = imgs.backdrop;
+                m_art->backdropSoft = imgs.backdropSoft;
         }
         const QColor accent = imgs.accent;
         QMetaObject::invokeMethod(this, [this, key, accent]() { applyArtUrls(key, accent); },
