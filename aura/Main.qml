@@ -1126,6 +1126,12 @@ Window {
 
         property alias text: input.text
         property string placeholder: ""
+        property bool readOnly: false
+
+        function copyAll() {
+            input.selectAll()
+            input.copy()
+        }
 
         signal edited(string t)
 
@@ -1146,6 +1152,7 @@ Window {
             clip: true
             selectByMouse: true
             selectionColor: root.ui
+            readOnly: f.readOnly
             onTextEdited: f.edited(text)
         }
 
@@ -1157,6 +1164,48 @@ Window {
             text: f.placeholder
             color: "#6d707c"
             font.pixelSize: 13
+        }
+    }
+
+    // Shown under every Connect button: proves the Client ID arrived and gives a manual link.
+    component LoginHelp: Column {
+        width: parent ? parent.width : 0
+        spacing: 8
+
+        Text {
+            width: parent.width
+            wrapMode: Text.WordWrap
+            text: spotify.clientId.length === 0 ? "No Client ID entered yet."
+                  : "Client ID entered: " + spotify.clientId.length + " characters (should be 32)"
+            color: spotify.clientId.length === 32 ? "#7ee2a8" : "#ffcf9e"
+            font.pixelSize: 11
+        }
+
+        Text {
+            visible: spotify.authUrl !== "" && !spotify.loggedIn
+            text: "If your browser didn't open, copy this link into it:"
+            color: "#a3a6b2"
+            font.pixelSize: 11
+        }
+
+        Row {
+            visible: spotify.authUrl !== "" && !spotify.loggedIn
+            width: parent.width
+            spacing: 8
+
+            AuraField {
+                id: urlField
+                width: parent.width - 80
+                text: spotify.authUrl
+                readOnly: true
+                color: "#10ffffff"
+            }
+
+            PillButton {
+                label: "Copy"
+                width: 72
+                onClicked: urlField.copyAll()
+            }
         }
     }
 
@@ -2020,11 +2069,29 @@ Window {
                     onEdited: (t) => spotify.clientId = t
                 }
 
-                AuraField {
+                Text {
+                    text: "Add this exact redirect URI in your Spotify app settings (then press Save):"
+                    color: "#a3a6b2"
+                    font.pixelSize: 12
+                }
+
+                Row {
                     width: parent.width
-                    text: spotify.redirectUri
-                    color: "#10ffffff"
-                    placeholder: ""
+                    spacing: 8
+
+                    AuraField {
+                        id: redirectField1
+                        width: parent.width - 80
+                        text: spotify.redirectUri
+                        readOnly: true
+                        color: "#10ffffff"
+                    }
+
+                    PillButton {
+                        label: "Copy"
+                        width: 72
+                        onClicked: redirectField1.copyAll()
+                    }
                 }
 
                 Item {
@@ -2048,6 +2115,8 @@ Window {
                     color: "#ffb4a8"
                     font.pixelSize: 12
                 }
+
+                LoginHelp { }
             }
         }
 
@@ -2886,10 +2955,23 @@ Window {
 
                     Text { text: "Redirect URI to add in your Spotify app"; color: "#e6e7ec"; font.pixelSize: 13 }
 
-                    AuraField {
+                    Row {
                         width: parent.width
-                        text: spotify.redirectUri
-                        color: "#10ffffff"
+                        spacing: 8
+
+                        AuraField {
+                            id: redirectField2
+                            width: parent.width - 80
+                            text: spotify.redirectUri
+                            readOnly: true
+                            color: "#10ffffff"
+                        }
+
+                        PillButton {
+                            label: "Copy"
+                            width: 72
+                            onClicked: redirectField2.copyAll()
+                        }
                     }
 
                     Row {
@@ -2916,6 +2998,8 @@ Window {
                         color: "#ffcf9e"
                         font.pixelSize: 12
                     }
+
+                    LoginHelp { }
 
                     Hint {
                         width: parent.width
