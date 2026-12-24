@@ -52,12 +52,17 @@ Window {
     }
 
     property bool raceMode: false
+    property bool vinyl: false
+    property bool particles: true
+    readonly property color accent2: raceMode ? "#ffd400" : Qt.hsva((accent.hsvHue + 0.11) % 1, accent.hsvSaturation * 0.85, 1, 1)
     property bool onTop: false
 
     Settings {
         category: "AuraExtras"
         property alias raceMode: root.raceMode
         property alias onTop: root.onTop
+        property alias vinyl: root.vinyl
+        property alias particles: root.particles
     }
 
     // ---------------- mini player, sleep timer ----------------
@@ -572,14 +577,42 @@ Window {
         id: cv
         property url source
         property real radius: 8
+        property bool flip: false            // which of the two images is in front
+        readonly property Image front: flip ? imgB : imgA
+        function load() {
+            if (front.source == source) return
+            var back = flip ? imgA : imgB
+            // a new source flips from the image's status handler once it has loaded
+            if (source == "" || (back.source == source && back.status === Image.Ready)) {
+                back.source = source
+                flip = !flip
+            } else {
+                back.source = source
+            }
+        }
+        onSourceChanged: load()
+        Component.onCompleted: load()
         Rectangle { anchors.fill: parent; radius: cv.radius; color: "#22ffffff" }
-        Image {
-            id: cvImg
-            anchors.fill: parent; source: cv.source; asynchronous: true; visible: false
-            fillMode: Image.PreserveAspectCrop; sourceSize: Qt.size(600, 600); layer.enabled: true
+        Item {
+            id: pics
+            anchors.fill: parent; visible: false; layer.enabled: true
+            Image {
+                id: imgA
+                anchors.fill: parent; asynchronous: true; fillMode: Image.PreserveAspectCrop; sourceSize: Qt.size(600, 600)
+                opacity: cv.flip ? 0 : 1
+                Behavior on opacity { NumberAnimation { duration: 500 } }
+                onStatusChanged: if (status === Image.Ready && cv.flip && source == cv.source) cv.flip = false
+            }
+            Image {
+                id: imgB
+                anchors.fill: parent; asynchronous: true; fillMode: Image.PreserveAspectCrop; sourceSize: Qt.size(600, 600)
+                opacity: cv.flip ? 1 : 0
+                Behavior on opacity { NumberAnimation { duration: 500 } }
+                onStatusChanged: if (status === Image.Ready && !cv.flip && source == cv.source) cv.flip = true
+            }
         }
         Rectangle { id: cvMask; anchors.fill: parent; radius: cv.radius; visible: false; layer.enabled: true }
-        MultiEffect { anchors.fill: parent; source: cvImg; maskEnabled: true; maskSource: cvMask; visible: cvImg.status === Image.Ready }
+        MultiEffect { anchors.fill: parent; source: pics; maskEnabled: true; maskSource: cvMask; visible: cv.front.status === Image.Ready }
     }
 
     component Slide: Item {
@@ -661,7 +694,9 @@ Window {
         property color ink: "#111"
         width: 52; height: 52
         scale: pm.pressed ? 0.92 : 1
-        Cookie { anchors.fill: parent; color: pb.color; lobes: 9; depth: 0.05 }
+        Rectangle { anchors.centerIn: parent; width: parent.width * 1.3; height: width; radius: width / 2; color: pb.color; opacity: ph.hovered ? 0.2 : 0; Behavior on opacity { NumberAnimation { duration: 160 } } }
+        HoverHandler { id: ph }
+        Cookie { anchors.fill: parent; color: pb.color; lobes: 9; depth: 0.05; rotation: ph.hovered ? 40 : 0; Behavior on rotation { NumberAnimation { duration: 300; easing.type: Easing.OutCubic } } }
         Icon { anchors.centerIn: parent; name: player.playing ? "pause" : "play"; color: pb.ink; size: pb.width * 0.46 }
         MouseArea { id: pm; anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: player.playPause() }
     }
@@ -673,6 +708,8 @@ Window {
             id: lv
             anchors.fill: parent
             clip: true
+            layer.enabled: true
+            layer.effect: MultiEffect { maskEnabled: true; maskSource: fade; maskThresholdMin: 0.01; maskSpreadAtMin: 1 }
             spacing: ly.textSize * 0.55
             boundsBehavior: Flickable.StopAtBounds
             model: root.lyricLines
@@ -706,8 +743,12 @@ Window {
                     text: ln.modelData.text === "" ? "♪" : ln.modelData.text
                     font.pixelSize: ly.textSize; font.weight: Font.Bold
                     wrapMode: Text.Wrap; elide: Text.ElideNone
-                    opacity: ln.now ? 1 : 0.34
+                    readonly property int away: root.currentLyric < 0 ? 1 : Math.abs(ln.index - root.currentLyric)
+                    opacity: ln.now ? 1 : Math.max(0.16, 0.48 - away * 0.07)
                     Behavior on opacity { NumberAnimation { duration: 250 } }
+                    transformOrigin: Item.Left
+                    scale: ln.now ? 1 : 0.94
+                    Behavior on scale { NumberAnimation { duration: 320; easing.type: Easing.OutBack } }
                     layer.enabled: ln.now
                     layer.effect: MultiEffect { shadowEnabled: true; shadowColor: "white"; shadowBlur: 0.9; shadowOpacity: 0.75; shadowHorizontalOffset: 0; shadowVerticalOffset: 0; autoPaddingEnabled: true }
                 }
@@ -716,6 +757,16 @@ Window {
                     anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
                     onClicked: player.seek(Math.max(0, ln.modelData.time - root.lyricOffset))
                 }
+            }
+        }
+        Rectangle {             // fades the lyric list out at both ends
+            id: fade
+            anchors.fill: parent; visible: false; layer.enabled: true
+            gradient: Gradient {
+                GradientStop { position: 0.0; color: "transparent" }
+                GradientStop { position: 0.14; color: "white" }
+                GradientStop { position: 0.8; color: "white" }
+                GradientStop { position: 1.0; color: "transparent" }
             }
         }
         Flickable {
@@ -789,6 +840,34 @@ Window {
         }
         Rectangle { anchors.fill: parent; color: "black"; opacity: root.backgroundDim; visible: !root.raceMode }
 
+        // floating dust that drifts up and brightens with the bass
+        Repeater {
+            model: root.particles && !root.raceMode ? 34 : 0
+            Rectangle {
+                required property int index
+                readonly property real life: (bg.t * (0.012 + (index % 7) * 0.004) + index * 0.381) % 1
+                width: 2 + index % 4; height: width; radius: width / 2
+                x: bg.width * ((index * 0.618) % 1) + Math.sin(bg.t * 0.4 + index) * 18
+                y: bg.height * (1 - life)
+                color: index % 3 ? "white" : Qt.lighter(root.accent2, 1.2)
+                opacity: Math.sin(life * Math.PI) * (0.18 + bg.bass * 0.5)
+            }
+        }
+        // darken the edges so the content stands out
+        Shape {
+            anchors.fill: parent
+            ShapePath {
+                strokeColor: "transparent"; strokeWidth: -1
+                fillGradient: RadialGradient {
+                    centerX: bg.width / 2; centerY: bg.height * 0.45; focalX: centerX; focalY: centerY
+                    centerRadius: Math.max(bg.width, bg.height) * 0.72
+                    GradientStop { position: 0.35; color: "transparent" }
+                    GradientStop { position: 1.0; color: "#a6000000" }
+                }
+                PathSvg { path: "M0 0 H" + bg.width + " V" + bg.height + " H0 Z" }
+            }
+        }
+
         // racing: carbon fibre, speed streaks and a red/white kerb
         Item {
             anchors.fill: parent
@@ -852,8 +931,11 @@ Window {
                 height: Math.max(width, lz.level(index) * lz.height)
                 x: index * (width + gap); y: lz.height - height
                 radius: width / 2
-                color: !root.raceMode ? Qt.lighter(root.accent, 1.25) : height > lz.height * 0.7 ? "#ff2a1f" : height > lz.height * 0.4 ? "#ffd400" : "#2fe06a"
-                opacity: root.raceMode ? 0.85 : 0.6
+                color: !root.raceMode ? Qt.rgba(root.accent.r + (root.accent2.r - root.accent.r) * index / lz.n,
+                                              root.accent.g + (root.accent2.g - root.accent.g) * index / lz.n,
+                                              root.accent.b + (root.accent2.b - root.accent.b) * index / lz.n, 1) : height > lz.height * 0.7 ? "#ff2a1f" : height > lz.height * 0.4 ? "#ffd400" : "#2fe06a"
+                opacity: root.raceMode ? 0.9 : 0.75
+                Rectangle { y: 2; width: parent.width; height: Math.max(3, parent.height * 0.18); radius: parent.radius; color: "white"; opacity: 0.18 }
             }
         }
         Shape {
@@ -884,7 +966,29 @@ Window {
         readonly property bool ring: !root.raceMode && root.showVisualizer && root.vizMode === 1
         readonly property real disc: width * (ring ? 0.72 : 1)
         property real spin: 0
+        readonly property bool record: root.vinyl && !root.raceMode
         NumberAnimation on spin { from: 0; to: 360; duration: 40000; loops: Animation.Infinite; running: player.playing && st.ring }
+        property real kick: 0
+        FrameAnimation {
+            running: st.visible && !root.mini && !root.libraryOpen
+            onTriggered: st.kick += ((player.playing ? viz.bass : 0) - st.kick) * Math.min(1, frameTime * 12)
+        }
+        function blend(a, b, t) { return Qt.rgba(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, 1) }
+        Shape {                              // coloured halo
+            anchors.centerIn: parent; width: st.width * 1.7; height: width
+            opacity: 0.35 + st.kick * 0.5
+            scale: 0.95 + st.kick * 0.1
+            ShapePath {
+                strokeColor: "transparent"; strokeWidth: -1
+                fillGradient: RadialGradient {
+                    centerX: st.width * 0.85; centerY: centerX; focalX: centerX; focalY: centerY; centerRadius: centerX
+                    GradientStop { position: 0.0; color: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.75) }
+                    GradientStop { position: 0.55; color: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.28) }
+                    GradientStop { position: 1.0; color: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0) }
+                }
+                PathSvg { path: "M0 0 H" + st.width * 1.7 + " V" + st.width * 1.7 + " H0 Z" }
+            }
+        }
         function level(t) {                 // t 0..1 round the circle, mirrored
             viz.frame
             var f = t < 0.5 ? t * 2 : (1 - t) * 2
@@ -901,7 +1005,7 @@ Window {
                     x: -1.75; width: 3.5; radius: 1.75
                     height: 4 + st.level(index / 80) * st.width * 0.13
                     y: -st.disc / 2 - 5 - height
-                    color: Qt.lighter(root.accent, 1.35); opacity: 0.85
+                    color: st.blend(Qt.lighter(root.accent, 1.35), root.accent2, 1 - Math.abs(1 - index / 40)); opacity: 0.9
                 }
             }
         }
@@ -927,8 +1031,9 @@ Window {
             }
         }
         Cookie {
-            visible: st.ring
+            visible: st.ring && !st.record
             anchors.centerIn: parent; width: st.disc; height: width
+            scale: 1 + st.kick * 0.035
             color: Qt.lighter(root.accent, 1.3); lobes: 18; depth: 0.028
             rotation: st.spin
         }
@@ -961,7 +1066,7 @@ Window {
             Label { anchors.centerIn: parent; font.pixelSize: parent.height * 0.7; font.bold: true; text: player.playing ? 1 + Math.min(7, Math.floor(root.rev * 8)) : "N" }
         }
         Repeater {              // soft shadow behind the square artwork
-            model: st.ring || root.raceMode ? 0 : 6
+            model: st.ring || st.record || root.raceMode ? 0 : 6
             Rectangle {
                 required property int index
                 anchors.centerIn: art; anchors.verticalCenterOffset: 8
@@ -971,11 +1076,50 @@ Window {
         }
         Cover {
             id: art
-            visible: !root.raceMode
+            visible: !root.raceMode && !st.record
             anchors.centerIn: parent
             width: st.ring ? st.disc * 0.68 : st.width; height: width
             radius: st.ring ? width * 0.1 : 16
+            scale: 1 + st.kick * (st.ring ? 0.045 : 0.02)
             source: player.coverUrl
+        }
+        Item {                               // vinyl record
+            id: disc
+            visible: st.record
+            anchors.centerIn: parent; width: st.disc; height: width
+            scale: 1 + st.kick * 0.025
+            Rectangle { anchors.fill: parent; radius: width / 2; color: "#0c0c0e"; border.width: 2; border.color: "#33ffffff" }
+            Repeater {
+                model: 9
+                Rectangle {
+                    required property int index
+                    anchors.centerIn: parent; width: disc.width * (0.95 - index * 0.04); height: width; radius: width / 2
+                    color: "transparent"; border.width: 1; border.color: index % 3 === 0 ? "#2affffff" : "#14ffffff"
+                }
+            }
+            Cover {
+                anchors.centerIn: parent; width: parent.width * 0.56; height: width; radius: width / 2
+                source: player.coverUrl
+                NumberAnimation on rotation { from: 0; to: 360; duration: 8000; loops: Animation.Infinite; running: st.record; paused: running && !player.playing }
+            }
+            Shape {                          // light catching the grooves
+                anchors.fill: parent; preferredRendererType: Shape.CurveRenderer
+                ShapePath {
+                    strokeColor: "transparent"; strokeWidth: -1
+                    fillGradient: ConicalGradient {
+                        centerX: disc.width / 2; centerY: centerX; angle: 25
+                        GradientStop { position: 0.0; color: "#00ffffff" }
+                        GradientStop { position: 0.08; color: "#30ffffff" }
+                        GradientStop { position: 0.16; color: "#00ffffff" }
+                        GradientStop { position: 0.5; color: "#00ffffff" }
+                        GradientStop { position: 0.58; color: "#30ffffff" }
+                        GradientStop { position: 0.66; color: "#00ffffff" }
+                        GradientStop { position: 1.0; color: "#00ffffff" }
+                    }
+                    PathAngleArc { centerX: disc.width / 2; centerY: centerX; radiusX: centerX - 2; radiusY: radiusX; startAngle: 0; sweepAngle: 360 }
+                }
+            }
+            Rectangle { anchors.centerIn: parent; width: 12; height: 12; radius: 6; color: "#0c0c0e"; border.color: "#88ffffff" }
         }
     }
 
@@ -1019,7 +1163,18 @@ Window {
                     height: width
                 }
                 Item { width: 1; height: 8 }
-                Label { width: parent.width; horizontalAlignment: Text.AlignHCenter; font.pixelSize: 23; font.weight: Font.Bold; text: player.connected ? player.title : "Nothing playing" }
+                Label {
+                    id: songTitle
+                    width: parent.width; horizontalAlignment: Text.AlignHCenter; font.pixelSize: 25; font.weight: Font.Bold
+                    text: player.connected ? player.title : "Nothing playing"
+                    transform: Translate { id: rise }
+                    onTextChanged: arrive.restart()
+                    ParallelAnimation {
+                        id: arrive
+                        NumberAnimation { target: songTitle; property: "opacity"; from: 0; to: 1; duration: 450 }
+                        NumberAnimation { target: rise; property: "y"; from: 12; to: 0; duration: 450; easing.type: Easing.OutCubic }
+                    }
+                }
                 Label { width: parent.width; horizontalAlignment: Text.AlignHCenter; font.pixelSize: 14; opacity: 0.7; text: player.connected ? player.artist : "Play something in Spotify" }
                 Label { width: parent.width; horizontalAlignment: Text.AlignHCenter; font.pixelSize: 11; opacity: 0.4; text: player.album }
                 Item {
@@ -1067,7 +1222,7 @@ Window {
         Btn { x: 16; y: 14; icon: "close"; iconSize: 15; color: "#26ffffff"; width: 30; height: 30; onClicked: root.openLibrary() }
         Rectangle {
             anchors.right: parent.right; anchors.rightMargin: 16; y: 12
-            width: modes.width + 8; height: 38; radius: 19; color: "#30000000"
+            width: modes.width + 8; height: 38; radius: 19; color: "#40000000"; border.color: "#24ffffff"
             Row {
                 id: modes; anchors.centerIn: parent; spacing: 2
                 Repeater {
@@ -1246,6 +1401,13 @@ Window {
                     Cover { x: 8; y: 8; width: parent.width - 16; height: width; radius: 14; source: tile.modelData.image; scale: ta.containsMouse ? 1.03 : 1; Behavior on scale { NumberAnimation { duration: 120 } } }
                     Label { x: 8; y: parent.width; width: parent.width - 16; text: tile.modelData.name; font.weight: Font.DemiBold }
                     Label { x: 8; y: parent.width + 19; width: parent.width - 16; text: tile.modelData.owner; opacity: 0.5; font.pixelSize: 11 }
+                    Rectangle {
+                        x: parent.width - 62; y: parent.width - 62 + (ta.containsMouse ? 0 : 10); width: 44; height: 44; radius: 22; color: root.green
+                        opacity: ta.containsMouse ? 1 : 0
+                        Behavior on opacity { NumberAnimation { duration: 160 } }
+                        Behavior on y { NumberAnimation { duration: 160 } }
+                        Icon { anchors.centerIn: parent; name: "play"; color: root.onGreen; size: 20 }
+                    }
                     MouseArea { id: ta; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.openPlaylist(tile.modelData) }
                 }
             }
@@ -1259,6 +1421,13 @@ Window {
                 model: root.shownTracks
                 header: Item {
                     width: tracks.width; height: 250
+                    Rectangle {
+                        x: -16; y: -16; width: parent.width + 32; height: parent.height + 16
+                        gradient: Gradient {
+                            GradientStop { position: 0; color: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.34) }
+                            GradientStop { position: 1; color: "transparent" }
+                        }
+                    }
                     Btn { icon: "back"; onClicked: root.selectedPlaylist = null }
                     Field { anchors.right: parent.right; width: 220; hint: "Find in playlist"; text: root.trackFilter; onEdited: (t) => root.trackFilter = t }
                     Cover { id: hc; y: 56; width: 170; height: 170; radius: 18; source: root.selectedPlaylist ? root.selectedPlaylist.image : "" }
@@ -1277,7 +1446,18 @@ Window {
                     readonly property bool current: player.connected && player.title === modelData.name
                     width: tracks.width; height: 50; radius: 12
                     color: rm.containsMouse ? "#14ffffff" : "transparent"
-                    Label { x: 8; width: 28; anchors.verticalCenter: parent.verticalCenter; text: tr.index + 1; opacity: 0.4; font.pixelSize: 11 }
+                    Label { x: 8; width: 28; anchors.verticalCenter: parent.verticalCenter; text: tr.index + 1; opacity: 0.4; font.pixelSize: 11; visible: !tr.current }
+                    Row {
+                        x: 8; y: 17; height: 16; spacing: 2; visible: tr.current
+                        Repeater {
+                            model: 4
+                            Rectangle {
+                                required property int index
+                                width: 3; radius: 1.5; color: root.green; anchors.bottom: parent.bottom
+                                height: { viz.frame; return player.playing && tr.current ? 3 + viz.bar(index * 7) * 13 : 3 }
+                            }
+                        }
+                    }
                     Cover { x: 38; anchors.verticalCenter: parent.verticalCenter; width: 36; height: 36; radius: 7; source: tr.modelData.image }
                     Label { x: 86; y: 8; width: parent.width - 150; text: tr.modelData.name; color: tr.current ? root.green : "white"; font.weight: Font.DemiBold }
                     Label { x: 86; y: 27; width: parent.width - 150; text: tr.modelData.artist + " — " + tr.modelData.album; opacity: 0.5; font.pixelSize: 11 }
@@ -1445,6 +1625,8 @@ Window {
                     Column {
                         visible: root.settingsPage === 3; width: parent.width; spacing: 18
                         Choice { label: "Theme"; options: ["Aura", "Racing"]; current: root.raceMode ? 1 : 0; onPicked: (i) => root.raceMode = i === 1 }
+                        Choice { label: "Artwork"; options: ["Classic", "Vinyl"]; current: root.vinyl ? 1 : 0; onPicked: (i) => root.vinyl = i === 1 }
+                        Toggle { label: "Floating particles"; checked: root.particles; onToggled: (v) => root.particles = v }
                         Toggle { label: "Keep window on top"; checked: root.onTop; onToggled: (v) => root.onTop = v }
                         Choice { label: "Accent"; options: ["Album art", "Green", "Purple", "Pink", "Amber", "Blue"]; current: root.themeIndex; onPicked: (i) => root.themeIndex = i }
                         Amount { label: "Lyric size"; from: 18; to: 36; value: root.lyricSize; shown: Math.round(root.lyricSize) + " px"; onMoved: (v) => root.lyricSize = Math.round(v) }
