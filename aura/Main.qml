@@ -54,7 +54,7 @@ Window {
     property bool raceMode: false
     property bool vinyl: false
     property bool particles: true
-    readonly property color accent2: raceMode ? "#ffd400" : Qt.hsva((accent.hsvHue + 0.11) % 1, accent.hsvSaturation * 0.85, 1, 1)
+    readonly property color accent2: madMode ? Qt.hsva((madHue + 0.42) % 1, 0.9, 1, 1) : raceMode ? "#ffd400" : Qt.hsva((accent.hsvHue + 0.11) % 1, accent.hsvSaturation * 0.85, 1, 1)
     property bool onTop: false
 
     Settings {
@@ -110,6 +110,51 @@ Window {
         return formatTime(ms) + "." + Math.floor(Math.max(0, ms) % 1000 / 100)
     }
 
+    // ---------------- mad mode ----------------
+    property bool madMode: false             // never starts on by itself
+    property bool madFlash: true
+    property bool madShake: true
+    property real madPower: 1.0              // 0.4..1.6
+    property real punch: 0                   // jumps to 1 on every beat, then falls away
+    property real flash: 0
+    property real madHue: 0.98
+    property real shakeX: 0
+    property real shakeY: 0
+    property real lastBeat: 0
+    property real sinceFlash: 1
+    property int hits: 0
+    signal hit()
+
+    Settings {
+        category: "AuraMad"
+        property alias madFlash: root.madFlash
+        property alias madShake: root.madShake
+        property alias madPower: root.madPower
+    }
+    FrameAnimation {
+        running: root.madMode && !root.mini && !root.libraryOpen
+        onTriggered: {
+            var b = player.playing ? viz.beat : 0
+            root.sinceFlash += frameTime
+            if (b > 0.8 && root.lastBeat <= 0.8) {
+                root.hits++
+                root.punch = 1
+                root.madHue = (root.madHue + 0.137) % 1
+                // at most 2.5 flashes a second, to stay under the photosensitivity limit
+                if (root.madFlash && root.sinceFlash > 0.4) { root.flash = 1; root.sinceFlash = 0 }
+                root.hit()
+            }
+            root.lastBeat = b
+            root.punch *= Math.exp(-frameTime / 0.17)
+            root.flash *= Math.exp(-frameTime / 0.12)
+            var shake = root.madShake ? root.punch * root.punch * 11 * root.madPower : 0
+            root.shakeX = (Math.random() - 0.5) * 2 * shake
+            root.shakeY = (Math.random() - 0.5) * 2 * shake
+        }
+        onRunningChanged: if (!running) { root.punch = 0; root.flash = 0; root.shakeX = 0; root.shakeY = 0; root.lastBeat = 0 }
+    }
+    Shortcut { sequence: "X"; enabled: !root.typing; onActivated: root.madMode = !root.madMode }
+
     // ---------------- ui state ----------------
     property bool libraryOpen: false
     property int layoutMode: 1              // 0 artwork only, 1 artwork + lyrics
@@ -138,8 +183,8 @@ Window {
     // ---------------- theme ----------------
     readonly property var themes: ["#1ed760", "#a875ff", "#ff5d8f", "#ffb347", "#55c8ff"]
     readonly property color baseColor: themeIndex === 0 ? player.artColor : themes[themeIndex - 1]
-    property color accent: raceMode ? "#ff2a1f" : Qt.hsva(Math.max(0, baseColor.hsvHue), Math.min(0.75, baseColor.hsvSaturation), 0.95, 1)
-    Behavior on accent { ColorAnimation { duration: 700 } }
+    property color accent: madMode ? Qt.hsva(madHue, 0.88, 1, 1) : raceMode ? "#ff2a1f" : Qt.hsva(Math.max(0, baseColor.hsvHue), Math.min(0.75, baseColor.hsvSaturation), 0.95, 1)
+    Behavior on accent { ColorAnimation { duration: root.madMode ? 90 : 700 } }
     readonly property color green: raceMode ? "#ff2a1f" : "#1ed760"
     readonly property color onGreen: raceMode ? "white" : "#06210f"
     readonly property string face: Qt.platform.os !== "windows" ? "DejaVu Sans" : raceMode ? "Bahnschrift" : "Segoe UI Variable Display"
@@ -493,6 +538,7 @@ Window {
             next: "M6 6 L15 12 L6 18 Z M16 6 H18.5 V18 H16 Z",
             prev: "M18 6 L9 12 L18 18 Z M5.5 6 H8 V18 H5.5 Z",
             volume: "M3 9 H7 L12 5 V19 L7 15 H3 Z",
+            bolt: "M13 2 L4 14 H10 L9 22 L20 9 H13.5 Z",
             flag: "M5 3 H7 V21 H5 Z M8 4 H12 V8 H8 Z M16 4 H20 V8 H16 Z M12 8 H16 V12 H12 Z M8 12 H12 V14 H8 Z M16 12 H20 V14 H16 Z",
             moon: "M20 14.5 A8.5 8.5 0 1 1 9.5 4 A7 7 0 0 0 20 14.5 Z",
             square: "M5 5 H19 V19 H5 Z",
@@ -793,6 +839,8 @@ Window {
         id: bg
         anchors.fill: parent
         clip: true
+        scale: 1 + root.punch * 0.05 * root.madPower
+        transform: Translate { x: -root.shakeX; y: -root.shakeY }
         property real t: 0
         property real bass: 0
         FrameAnimation {
@@ -1136,10 +1184,84 @@ Window {
         }
     }
 
+    // ================= mad effects =================
+    Item {
+        id: mad
+        anchors.fill: parent
+        visible: root.madMode && !root.libraryOpen
+        readonly property real cx: leftCol.width / 2
+        readonly property real cy: stack.y + stage.height / 2
+        readonly property real reach: Math.hypot(width, height)
+        property real t: 0
+        FrameAnimation { running: mad.visible && !root.mini; onTriggered: mad.t += frameTime * (player.playing ? 1 + root.punch * 2.5 : 0.15) }
+
+        Rectangle { anchors.fill: parent; color: "black"; opacity: 0.55 }
+
+        // warp-speed lines flying out from the artwork
+        Repeater {
+            model: root.madMode ? 90 : 0
+            Item {
+                id: ray
+                required property int index
+                readonly property real life: (mad.t * (0.35 + (index % 9) * 0.06) + index * 0.618) % 1
+                x: mad.cx; y: mad.cy
+                rotation: index * 137.508
+                Rectangle {
+                    x: 90 + ray.life * ray.life * mad.reach * 0.8; y: -height / 2
+                    width: 12 + ray.life * 150 * root.madPower * (1 + root.punch)
+                    height: 1 + ray.life * 3.5; radius: height / 2
+                    color: ray.index % 3 === 0 ? "white" : ray.index % 3 === 1 ? root.accent : root.accent2
+                    opacity: ray.life * 0.8
+                }
+            }
+        }
+        // shockwaves
+        Repeater {
+            model: root.madMode ? 5 : 0
+            Rectangle {
+                id: ring
+                required property int index
+                property real grow: 1
+                x: mad.cx - width / 2; y: mad.cy - height / 2
+                width: 160 + grow * mad.reach * 0.9; height: width; radius: width / 2
+                color: "transparent"
+                border.width: 1 + (1 - grow) * 16 * root.madPower
+                border.color: index % 2 ? root.accent2 : root.accent
+                opacity: (1 - grow) * 0.85
+                visible: grow < 1
+                NumberAnimation { id: boom; target: ring; property: "grow"; from: 0; to: 1; duration: 750; easing.type: Easing.OutCubic }
+                Connections { target: root; function onHit() { if (root.hits % 5 === ring.index) boom.restart() } }
+            }
+        }
+        // sparks bursting on the beat
+        Item {
+            id: burst
+            property real go: 1
+            property int seed: 0
+            NumberAnimation { id: fly; target: burst; property: "go"; from: 0; to: 1; duration: 650; easing.type: Easing.OutQuad }
+            Connections { target: root; function onHit() { burst.seed = root.hits; fly.restart() } }
+            Repeater {
+                model: root.madMode ? 46 : 0
+                Rectangle {
+                    required property int index
+                    readonly property real angle: index * 2.39996 + burst.seed
+                    readonly property real far: 150 + (index * 71 % 260) * root.madPower
+                    x: mad.cx + Math.cos(angle) * (110 + far * burst.go)
+                    y: mad.cy + Math.sin(angle) * (110 + far * burst.go) + burst.go * burst.go * 90
+                    width: 3 + index % 5; height: width; radius: index % 3 ? width / 2 : 0
+                    rotation: burst.go * 360
+                    color: index % 4 === 0 ? "white" : index % 2 ? root.accent : root.accent2
+                    opacity: 1 - burst.go
+                }
+            }
+        }
+    }
+
     // ================= now playing =================
     Item {
         id: now
         anchors.fill: parent
+        transform: Translate { x: root.shakeX; y: root.shakeY }
         visible: opacity > 0
         opacity: root.libraryOpen ? 0 : 1
         Behavior on opacity { NumberAnimation { duration: 200 } }
@@ -1158,6 +1280,9 @@ Window {
                 width: Math.min(360, parent.width - 60)
                 spacing: 8
                 ArtStage {
+                    id: stage
+                    scale: 1 + root.punch * 0.11 * root.madPower
+                    rotation: root.madMode ? root.punch * (root.hits % 2 ? 3 : -3) * root.madPower : 0
                     anchors.horizontalCenter: parent.horizontalCenter
                     width: Math.max(150, Math.min(stack.width, leftCol.height - 270))
                     height: width
@@ -1168,6 +1293,17 @@ Window {
                     width: parent.width; horizontalAlignment: Text.AlignHCenter; font.pixelSize: 25; font.weight: Font.Bold
                     text: player.connected ? player.title : "Nothing playing"
                     transform: Translate { id: rise }
+                    Repeater {
+                        model: root.madMode ? 2 : 0
+                        Label {
+                            required property int index
+                            z: -1
+                            x: (index ? 1 : -1) * (2 + root.punch * 9 * root.madPower)
+                            width: songTitle.width; horizontalAlignment: Text.AlignHCenter
+                            font: songTitle.font; text: songTitle.text
+                            color: index ? "#00e5ff" : "#ff1f5a"; opacity: 0.75
+                        }
+                    }
                     onTextChanged: arrive.restart()
                     ParallelAnimation {
                         id: arrive
@@ -1196,8 +1332,46 @@ Window {
             width: parent.width - x - 36
             height: parent.height - 60 - now.vizH
             visible: opacity > 0
-            opacity: now.split ? 1 : 0
+            opacity: now.split && !slam.visible ? 1 : 0
             Behavior on opacity { NumberAnimation { duration: 250 } }
+        }
+        Item {                  // mad mode: one huge line at a time
+            id: slam
+            x: leftCol.width; y: 60
+            width: parent.width - x - 36
+            height: parent.height - 60 - now.vizH
+            visible: root.madMode && now.split && root.lyricLines.length > 0
+            function lineAt(i) { return i >= 0 && i < root.lyricLines.length ? (root.lyricLines[i].text || "♪") : "" }
+            readonly property string line: root.currentLyric < 0 ? "♪" : lineAt(root.currentLyric)
+            property real tilt: 0
+            onLineChanged: { tilt = root.currentLyric % 2 ? 2.5 : -2.5; drop.restart() }
+            Item {
+                id: words
+                width: parent.width; height: parent.height - 90
+                rotation: slam.tilt
+                Repeater {
+                    model: 3
+                    Label {
+                        required property int index
+                        readonly property real off: index === 2 ? 0 : (index ? 1 : -1) * (3 + root.punch * 14 * root.madPower)
+                        x: off; y: -off * 0.3
+                        width: words.width; height: words.height
+                        horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                        text: slam.line.toUpperCase()
+                        font.pixelSize: 92; font.weight: Font.Black
+                        fontSizeMode: Text.Fit; minimumPixelSize: 24
+                        wrapMode: Text.WordWrap; elide: Text.ElideNone; lineHeight: 0.92
+                        color: index === 0 ? "#ff1f5a" : index === 1 ? "#00e5ff" : "white"
+                        opacity: index === 2 ? 1 : 0.7
+                    }
+                }
+                NumberAnimation { id: drop; target: words; property: "scale"; from: 1.7; to: 1; duration: 230; easing.type: Easing.OutBack }
+            }
+            Label {
+                anchors.bottom: parent.bottom; anchors.bottomMargin: 30
+                width: parent.width; horizontalAlignment: Text.AlignHCenter
+                text: slam.lineAt(root.currentLyric + 1); font.pixelSize: 19; font.weight: Font.DemiBold; opacity: 0.45
+            }
         }
         LinearViz {
             x: 24; width: parent.width - 48; height: now.vizH
@@ -1226,12 +1400,12 @@ Window {
             Row {
                 id: modes; anchors.centerIn: parent; spacing: 2
                 Repeater {
-                    model: ["square", "lyrics", "list", "moon", "flag", "mini", "sliders"]
+                    model: ["square", "lyrics", "list", "moon", "flag", "bolt", "mini", "sliders"]
                     Rectangle {
                         id: md
                         required property string modelData
                         required property int index
-                        readonly property bool on: (index === 0 && root.layoutMode === 0) || (index === 1 && root.layoutMode === 1) || (index === 3 && root.nightMode) || (index === 4 && root.raceMode)
+                        readonly property bool on: (index === 0 && root.layoutMode === 0) || (index === 1 && root.layoutMode === 1) || (index === 3 && root.nightMode) || (index === 4 && root.raceMode) || (index === 5 && root.madMode)
                         width: 36; height: 30; radius: 15
                         color: on ? "white" : (mm.containsMouse ? "#22ffffff" : "transparent")
                         Icon { anchors.centerIn: parent; size: 16; name: md.modelData; color: md.on ? "#111" : "white" }
@@ -1242,7 +1416,8 @@ Window {
                                 else if (md.index === 2) root.openLibrary()
                                 else if (md.index === 3) root.nightMode = !root.nightMode
                                 else if (md.index === 4) root.raceMode = !root.raceMode
-                                else if (md.index === 5) root.toggleMini()
+                                else if (md.index === 5) root.madMode = !root.madMode
+                                else if (md.index === 6) root.toggleMini()
                                 else root.settingsOpen = true
                             }
                         }
@@ -1250,6 +1425,12 @@ Window {
                 }
             }
         }
+    }
+    Item {
+        anchors.fill: parent
+        visible: root.madMode && !root.libraryOpen
+        Rectangle { anchors.fill: parent; color: Qt.lighter(root.accent, 1.5); opacity: root.flash * 0.22 }
+        Rectangle { anchors.fill: parent; color: "transparent"; border.width: 4 + root.punch * 10; border.color: root.accent; opacity: root.punch * 0.8 }
     }
     Rectangle { anchors.fill: parent; color: "black"; opacity: root.nightMode && !root.libraryOpen ? 0.5 : 0; Behavior on opacity { NumberAnimation { duration: 300 } } }
 
@@ -1577,7 +1758,7 @@ Window {
             Column {
                 x: 10; y: 16; width: 110; spacing: 6
                 Repeater {
-                    model: [["Visualizer", "viz"], ["Background", "image"], ["Playback", "play"], ["Appearance", "moon"], ["About", "info"]]
+                    model: [["Visualizer", "viz"], ["Background", "image"], ["Playback", "play"], ["Appearance", "moon"], ["Mad mode", "bolt"], ["About", "info"]]
                     Rectangle {
                         id: tab
                         required property var modelData
@@ -1593,7 +1774,7 @@ Window {
             Rectangle {
                 x: 128; y: 8; width: parent.width - 136; height: parent.height - 16; radius: 18; color: "#141617"
                 Btn { anchors.right: parent.right; anchors.margins: 10; y: 10; icon: "close"; iconSize: 14; onClicked: root.settingsOpen = false }
-                Label { x: 24; y: 18; font.pixelSize: 18; font.weight: Font.Bold; text: ["Visualizer", "Background", "Playback", "Appearance", "About"][root.settingsPage] }
+                Label { x: 24; y: 18; font.pixelSize: 18; font.weight: Font.Bold; text: ["Visualizer", "Background", "Playback", "Appearance", "Mad mode", "About"][root.settingsPage] }
                 Item {
                     x: 24; y: 62; width: parent.width - 48; height: parent.height - 78
                     Column {
@@ -1633,9 +1814,17 @@ Window {
                         Toggle { label: "Wavy progress bar"; checked: root.wavySeek; onToggled: (v) => root.wavySeek = v }
                     }
                     Column {
-                        visible: root.settingsPage === 4; width: parent.width; spacing: 10
+                        visible: root.settingsPage === 4; width: parent.width; spacing: 18
+                        Toggle { label: "Mad mode"; checked: root.madMode; onToggled: (v) => root.madMode = v }
+                        Amount { label: "Power"; from: 0.4; to: 1.6; value: root.madPower; shown: Math.round(root.madPower * 100) + "%"; onMoved: (v) => root.madPower = v }
+                        Toggle { label: "Screen shake"; checked: root.madShake; onToggled: (v) => root.madShake = v }
+                        Toggle { label: "Flashes"; checked: root.madFlash; onToggled: (v) => root.madFlash = v }
+                        Note { text: "Contains flashing colours and fast movement. Leave it off if you, or anyone watching, is sensitive to that. Press X to switch it on or off." }
+                    }
+                    Column {
+                        visible: root.settingsPage === 5; width: parent.width; spacing: 10
                         Label { text: "Aura"; font.pixelSize: 28; font.weight: Font.Bold }
-                        Note { font.pixelSize: 13; opacity: 0.65; text: "A native Qt companion for Spotify on Windows. Lyrics from LRCLIB.\n\nSpace: play or pause\nLeft and Right: skip 5 seconds\nEsc: switch between now playing and library\nR: racing theme    M: mini player    F11: full screen" }
+                        Note { font.pixelSize: 13; opacity: 0.65; text: "A native Qt companion for Spotify on Windows. Lyrics from LRCLIB.\n\nSpace: play or pause\nLeft and Right: skip 5 seconds\nEsc: switch between now playing and library\nR: racing theme    X: mad mode    M: mini player    F11: full screen" }
                     }
                 }
             }
