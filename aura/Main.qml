@@ -155,6 +155,162 @@ Window {
     }
     Shortcut { sequence: "X"; enabled: !root.typing; onActivated: root.madMode = !root.madMode }
 
+    // ---------------- picture-in-picture lyrics ----------------
+    property bool pipOpen: false
+    property bool pipLocked: false           // clicks pass straight through; never starts locked
+    property real pipText: 28
+    property real pipBack: 0.55              // background strength, 0 = just the words
+    property bool pipContext: true           // also show the lines before and after
+    property real pipX: -100000              // -100000 = not placed yet
+    property real pipY: -100000
+    property real pipW: 640
+    property int beforePip: Window.Windowed
+
+    Settings {
+        category: "AuraPip"
+        property alias pipText: root.pipText
+        property alias pipBack: root.pipBack
+        property alias pipContext: root.pipContext
+        property alias pipX: root.pipX
+        property alias pipY: root.pipY
+        property alias pipW: root.pipW
+    }
+    function openPip() {
+        if (pipOpen) return
+        settingsOpen = false
+        beforePip = visibility
+        var onScreen = pipX > Screen.virtualX - pipW + 80 && pipX < Screen.virtualX + Screen.desktopAvailableWidth - 80
+                    && pipY > Screen.virtualY - 20 && pipY < Screen.virtualY + Screen.desktopAvailableHeight - 60
+        pip.x = onScreen ? pipX : Screen.virtualX + (Screen.width - pipW) / 2
+        pip.y = onScreen ? pipY : Screen.virtualY + Screen.height - 280
+        pipOpen = true
+        showMinimized()
+    }
+    function closePip() {
+        if (!pipOpen) return
+        pipOpen = false
+        pipLocked = false
+        if (beforePip === Window.Maximized) showMaximized()
+        else if (beforePip === Window.FullScreen) showFullScreen()
+        else showNormal()
+        raise(); requestActivate()
+    }
+    onClosing: Qt.quit()
+    // keeps the lyrics moving while the main window is minimised
+    Timer { interval: 60; repeat: true; running: root.pipOpen && player.playing; onTriggered: root.pos = player.position }
+    Shortcut { sequence: "L"; enabled: !root.typing; onActivated: root.pipOpen ? root.closePip() : root.openPip() }
+
+    Window {
+        id: pip
+        transientParent: null                // stays up when the main window is minimised
+        title: "Aura lyrics"
+        visible: root.pipOpen
+        color: "transparent"
+        flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
+               | (root.pipLocked ? Qt.WindowTransparentForInput : 0)
+        width: root.pipW
+        height: Math.round(root.pipText * (root.pipContext ? 6.4 : 3.8)) + 44
+        onXChanged: if (visible) root.pipX = x
+        onYChanged: if (visible) root.pipY = y
+        onClosing: root.closePip()
+
+        readonly property bool hot: !root.pipLocked && over.hovered
+        readonly property int at: root.currentLyric
+        function lineAt(i) { return i >= 0 && i < root.lyricLines.length ? (root.lyricLines[i].text || "♪") : "" }
+        readonly property string line: !player.connected ? "Play something in Spotify"
+            : root.lyricLines.length > 0 ? (at < 0 ? "♪" : lineAt(at))
+            : root.lyricsLoading ? "Finding lyrics…" : root.instrumental ? "♪ Instrumental ♪"
+            : "No synced lyrics for this song"
+        onLineChanged: slide.restart()
+
+        Shortcut { sequences: ["Escape", "L"]; onActivated: root.closePip() }
+        Shortcut { sequence: "Space"; onActivated: player.playPause() }
+
+        Rectangle {
+            id: card
+            anchors.fill: parent; radius: root.raceMode ? 6 : 24
+            color: Qt.rgba(0.03, 0.03, 0.04, Math.max(pip.hot ? 0.6 : 0.004, root.pipBack))
+            border.width: root.madMode ? 2 + root.punch * 4 : pip.hot || root.raceMode ? 1.5 : 0
+            border.color: root.madMode || root.raceMode ? root.accent : "#44ffffff"
+
+            HoverHandler { id: over }
+            MouseArea {
+                anchors.fill: parent; cursorShape: Qt.SizeAllCursor
+                onPressed: pip.startSystemMove()
+            }
+
+            Column {
+                id: pipWords
+                x: 22; width: parent.width - 44
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 2
+                transform: Translate { id: lift }
+                ParallelAnimation {
+                    id: slide
+                    NumberAnimation { target: lift; property: "y"; from: root.pipText * 0.6; to: 0; duration: 260; easing.type: Easing.OutCubic }
+                    NumberAnimation { target: main1; property: "opacity"; from: 0.2; to: 1; duration: 260 }
+                }
+                Label {
+                    visible: root.pipContext
+                    width: parent.width; horizontalAlignment: Text.AlignHCenter
+                    text: pip.at > 0 ? pip.lineAt(pip.at - 1) : " "
+                    font.pixelSize: root.pipText * 0.6; font.weight: Font.DemiBold
+                    opacity: 0.45; style: Text.Outline; styleColor: "#99000000"
+                }
+                Label {
+                    id: main1
+                    width: parent.width; height: root.pipText * 2.5
+                    horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                    text: pip.line
+                    font.pixelSize: root.pipText; font.weight: Font.Bold
+                    fontSizeMode: Text.Fit; minimumPixelSize: 12
+                    wrapMode: Text.WordWrap; elide: Text.ElideRight; maximumLineCount: 2
+                    style: Text.Outline; styleColor: "#cc000000"
+                    scale: root.madMode ? 1 + root.punch * 0.08 : 1
+                }
+                Label {
+                    visible: root.pipContext
+                    width: parent.width; horizontalAlignment: Text.AlignHCenter
+                    text: root.lyricLines.length > 0 ? pip.lineAt(pip.at + 1) || " " : " "
+                    font.pixelSize: root.pipText * 0.6; font.weight: Font.DemiBold
+                    opacity: 0.6; style: Text.Outline; styleColor: "#99000000"
+                }
+            }
+
+            Rectangle {             // song progress
+                x: card.radius; width: (parent.width - x * 2) * (player.length > 0 ? Math.min(1, root.pos / player.length) : 0)
+                height: 3; radius: 1.5; anchors.bottom: parent.bottom; anchors.bottomMargin: 4
+                color: root.raceMode ? "#ff2a1f" : root.accent; opacity: 0.9
+            }
+
+            Rectangle {             // controls, only while the mouse is over the overlay
+                anchors.horizontalCenter: parent.horizontalCenter; y: 6
+                width: pipTools.width + 8; height: 30; radius: 15; color: "#e6111214"
+                opacity: pip.hot ? 1 : 0; visible: opacity > 0
+                Behavior on opacity { NumberAnimation { duration: 150 } }
+                Row {
+                    id: pipTools; anchors.centerIn: parent
+                    Btn { width: 28; height: 26; iconSize: 14; icon: "prev"; onClicked: player.previous() }
+                    Btn { width: 28; height: 26; iconSize: 14; icon: player.playing ? "pause" : "play"; onClicked: player.playPause() }
+                    Btn { width: 28; height: 26; iconSize: 14; icon: "next"; onClicked: player.next() }
+                    Btn { width: 28; height: 26; iconSize: 14; icon: "lock"; onClicked: root.pipLocked = true }
+                    Btn { width: 28; height: 26; iconSize: 14; icon: "close"; onClicked: root.closePip() }
+                }
+            }
+            Item {                  // drag to make wider or narrower
+                width: 24; height: 24; anchors.right: parent.right; anchors.bottom: parent.bottom
+                visible: pip.hot
+                Icon { anchors.centerIn: parent; name: "grip"; size: 14; opacity: 0.6 }
+                MouseArea {
+                    anchors.fill: parent; cursorShape: Qt.SizeHorCursor; preventStealing: true
+                    property real grab: 0
+                    onPressed: (m) => grab = m.x
+                    onPositionChanged: (m) => root.pipW = Math.max(320, Math.min(1400, root.pipW + m.x - grab))
+                }
+            }
+        }
+    }
+
     // ---------------- ui state ----------------
     property bool libraryOpen: false
     property int layoutMode: 1              // 0 artwork only, 1 artwork + lyrics
@@ -538,6 +694,7 @@ Window {
             next: "M6 6 L15 12 L6 18 Z M16 6 H18.5 V18 H16 Z",
             prev: "M18 6 L9 12 L18 18 Z M5.5 6 H8 V18 H5.5 Z",
             volume: "M3 9 H7 L12 5 V19 L7 15 H3 Z",
+            lock: "M7 10 V8 A5 5 0 0 1 17 8 V10 H19 V21 H5 V10 Z M9 10 H15 V8 A3 3 0 0 0 9 8 Z",
             bolt: "M13 2 L4 14 H10 L9 22 L20 9 H13.5 Z",
             flag: "M5 3 H7 V21 H5 Z M8 4 H12 V8 H8 Z M16 4 H20 V8 H16 Z M12 8 H16 V12 H12 Z M8 12 H12 V14 H8 Z M16 12 H20 V14 H16 Z",
             moon: "M20 14.5 A8.5 8.5 0 1 1 9.5 4 A7 7 0 0 0 20 14.5 Z",
@@ -553,6 +710,8 @@ Window {
             sliders: "M4 7 H20 M4 17 H20 M9 4.5 V9.5 M15 14.5 V19.5",
             close: "M7 7 L17 17 M17 7 L7 17",
             mini: "M4 5 H20 V19 H4 Z M12 12 H17.5 V16 H12 Z",
+            grip: "M20 9 L9 20 M20 15 L15 20",
+            pip: "M3 5 H21 V19 H3 Z M7 15.5 H17",
             back: "M19 12 H5 M11 6 L5 12 L11 18",
             home: "M4 11 L12 4 L20 11 V20 H4 Z",
             search: "M10.5 4 A6.5 6.5 0 1 1 10.4 4 Z M15.5 15.5 L20 20",
@@ -1393,6 +1552,11 @@ Window {
                 }
             }
         }
+        Pill {
+            visible: root.pipOpen && root.pipLocked
+            anchors.horizontalCenter: parent.horizontalCenter; y: 14
+            label: "Unlock lyrics overlay"; onClicked: root.pipLocked = false
+        }
         Btn { x: 16; y: 14; icon: "close"; iconSize: 15; color: "#26ffffff"; width: 30; height: 30; onClicked: root.openLibrary() }
         Rectangle {
             anchors.right: parent.right; anchors.rightMargin: 16; y: 12
@@ -1400,7 +1564,7 @@ Window {
             Row {
                 id: modes; anchors.centerIn: parent; spacing: 2
                 Repeater {
-                    model: ["square", "lyrics", "list", "moon", "flag", "bolt", "mini", "sliders"]
+                    model: ["square", "lyrics", "list", "moon", "flag", "bolt", "pip", "mini", "sliders"]
                     Rectangle {
                         id: md
                         required property string modelData
@@ -1417,7 +1581,8 @@ Window {
                                 else if (md.index === 3) root.nightMode = !root.nightMode
                                 else if (md.index === 4) root.raceMode = !root.raceMode
                                 else if (md.index === 5) root.madMode = !root.madMode
-                                else if (md.index === 6) root.toggleMini()
+                                else if (md.index === 6) root.openPip()
+                                else if (md.index === 7) root.toggleMini()
                                 else root.settingsOpen = true
                             }
                         }
@@ -1758,7 +1923,7 @@ Window {
             Column {
                 x: 10; y: 16; width: 110; spacing: 6
                 Repeater {
-                    model: [["Visualizer", "viz"], ["Background", "image"], ["Playback", "play"], ["Appearance", "moon"], ["Mad mode", "bolt"], ["About", "info"]]
+                    model: [["Visualizer", "viz"], ["Background", "image"], ["Playback", "play"], ["Appearance", "moon"], ["Mad mode", "bolt"], ["Overlay", "pip"], ["About", "info"]]
                     Rectangle {
                         id: tab
                         required property var modelData
@@ -1774,7 +1939,7 @@ Window {
             Rectangle {
                 x: 128; y: 8; width: parent.width - 136; height: parent.height - 16; radius: 18; color: "#141617"
                 Btn { anchors.right: parent.right; anchors.margins: 10; y: 10; icon: "close"; iconSize: 14; onClicked: root.settingsOpen = false }
-                Label { x: 24; y: 18; font.pixelSize: 18; font.weight: Font.Bold; text: ["Visualizer", "Background", "Playback", "Appearance", "Mad mode", "About"][root.settingsPage] }
+                Label { x: 24; y: 18; font.pixelSize: 18; font.weight: Font.Bold; text: ["Visualizer", "Background", "Playback", "Appearance", "Mad mode", "Overlay", "About"][root.settingsPage] }
                 Item {
                     x: 24; y: 62; width: parent.width - 48; height: parent.height - 78
                     Column {
@@ -1822,9 +1987,18 @@ Window {
                         Note { text: "Contains flashing colours and fast movement. Leave it off if you, or anyone watching, is sensitive to that. Press X to switch it on or off." }
                     }
                     Column {
-                        visible: root.settingsPage === 5; width: parent.width; spacing: 10
+                        visible: root.settingsPage === 5; width: parent.width; spacing: 18
+                        Pill { label: root.pipOpen ? "Close lyrics overlay" : "Open lyrics overlay"; onClicked: root.pipOpen ? root.closePip() : root.openPip() }
+                        Amount { label: "Text size"; from: 18; to: 54; value: root.pipText; shown: Math.round(root.pipText) + " px"; onMoved: (v) => root.pipText = Math.round(v) }
+                        Amount { label: "Background"; from: 0; to: 1; value: root.pipBack; shown: Math.round(root.pipBack * 100) + "%"; onMoved: (v) => root.pipBack = v }
+                        Toggle { label: "Show previous and next line"; checked: root.pipContext; onToggled: (v) => root.pipContext = v }
+                        Toggle { label: "Click-through (locked)"; checked: root.pipLocked; onToggled: (v) => root.pipLocked = v }
+                        Note { text: "Drag the overlay to move it, or drag its corner to resize. When it is locked, clicks go to whatever is behind it; unlock it from this window. For games, use borderless or windowed mode." }
+                    }
+                    Column {
+                        visible: root.settingsPage === 6; width: parent.width; spacing: 10
                         Label { text: "Aura"; font.pixelSize: 28; font.weight: Font.Bold }
-                        Note { font.pixelSize: 13; opacity: 0.65; text: "A native Qt companion for Spotify on Windows. Lyrics from LRCLIB.\n\nSpace: play or pause\nLeft and Right: skip 5 seconds\nEsc: switch between now playing and library\nR: racing theme    X: mad mode    M: mini player    F11: full screen" }
+                        Note { font.pixelSize: 13; opacity: 0.65; text: "A native Qt companion for Spotify on Windows. Lyrics from LRCLIB.\n\nSpace: play or pause\nLeft and Right: skip 5 seconds\nEsc: switch between now playing and library\nR: racing theme    X: mad mode    L: lyrics overlay    M: mini player    F11: full screen" }
                     }
                 }
             }
